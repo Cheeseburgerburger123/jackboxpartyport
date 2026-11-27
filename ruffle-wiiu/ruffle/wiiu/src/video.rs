@@ -15,7 +15,9 @@ use swf::{VideoCodec, VideoDeblocking};
 
 struct H264Stream {
     decoder: u32,
-    bitmap: BitmapHandle,
+    /// The picture (a GPU texture). Let go when the stream looks finished, so its memory comes back once the
+    /// game lets go of it too; made again if the stream is decoded after all.
+    bitmap: Option<BitmapHandle>,
     size: (u32, u32),
     /// How many bytes hold each unit's length (set by the configuration data).
     length_size: usize,
@@ -39,6 +41,11 @@ enum Stream {
 
 /// The engine never says a stream has ended, so a video that replays would keep adding decoders of about 40 MB each.
 const MAX_LIVE_DECODERS: usize = 2;
+/// Streams that keep their picture. Every replay of a video (a looping background) registers a new stream,
+/// and each kept a texture forever: GPU memory filled up over a game (garbage in Quiplash 3's final round)
+/// until new videos couldn't start. Older streams give their picture back; the game's own reference to
+/// the last frame keeps it alive while it's still on screen.
+const MAX_STREAMS_WITH_PICTURES: usize = 4;
 
 pub struct HostVideoBackend {
     software: SoftwareVideoBackend,
@@ -77,6 +84,41 @@ impl HostVideoBackend {
             }
         }
     }
+
+    /// Releases the decoders and pictures of all but the most recently used streams.
+    fn release_old_streams(&mut self) {
+        let mut used: Vec<u64> = self
+            .streams
+            .values()
+            .filter_map(|s| match s {
+                Stream::H264(h) if h.bitmap.is_some() || h.decoder != 0 => Some(h.last_used),
+                _ => None,
+            })
+            .collect();
+        if used.len() <= MAX_STREAMS_WITH_PICTURES {
+            return;
+        }
+        used.sort_unstable_by(|a, b| b.cmp(a));
+        let cutoff = used[MAX_STREAMS_WITH_PICTURES - 1];
+        let mut released = 0;
+        for s in self.streams.values_mut() {
+            if let Stream::H264(h) = s
+                && h.last_used < cutoff
+                && (h.bitmap.is_some() || h.decoder != 0)
+            {
+                if h.decoder != 0 {
+                    unsafe { host::host_h264_close(h.decoder) }
+                    h.decoder = 0;
+                }
+                h.bitmap = None;
+                h.parameters = h.sets.clone();
+                released += 1;
+            }
+        }
+        if released > 0 {
+            host::log(0, &format!("video: released {released} finished stream(s)"));
+        }
+    }
 }
 
 impl VideoBackend for HostVideoBackend {
@@ -96,7 +138,7 @@ impl VideoBackend for HostVideoBackend {
             self.clock += 1;
             Stream::H264(H264Stream {
                 decoder,
-                bitmap: BitmapHandle(Arc::new(Texture::new_empty(w, h))),
+                bitmap: Some(BitmapHandle(Arc::new(Texture::new_empty(w, h)))),
                 size: (w, h),
                 length_size: 0,
                 sets: Vec::new(),
@@ -106,7 +148,9 @@ impl VideoBackend for HostVideoBackend {
         } else {
             Stream::Software(self.software.register_video_stream(num_frames, size, codec, filter)?)
         };
-        Ok(self.streams.insert(stream))
+        let handle = self.streams.insert(stream);
+        self.release_old_streams();
+        Ok(handle)
     }
 
     fn configure_video_stream_decoder(
@@ -199,10 +243,14 @@ impl VideoBackend for HostVideoBackend {
                     annex.extend_from_slice(&data[at..end]);
                     at = end;
                 }
-                let tex = as_texture(&s.bitmap).id;
+                let bitmap = s
+                    .bitmap
+                    .get_or_insert_with(|| BitmapHandle(Arc::new(Texture::new_empty(s.size.0, s.size.1))))
+                    .clone();
+                let tex = as_texture(&bitmap).id;
                 // (No new picture yet, the decoder holding it back to reorder: the last one stays up.)
                 unsafe { host::host_h264_decode(s.decoder, tex, annex.as_ptr(), annex.len() as u32) };
-                Ok(BitmapInfo { handle: s.bitmap.clone(), width: s.size.0, height: s.size.1 })
+                Ok(BitmapInfo { handle: bitmap, width: s.size.0, height: s.size.1 })
             }
         }
     }
