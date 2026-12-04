@@ -5,6 +5,8 @@ I cannot release these files and I have not released a full guide on how to yet,
 - There is a slight bug in Jackbox's code that will prevent it running that can be fixed using FFDEC or Flash Professional.
   and it should be able to point you in the right direction
 
+  TRIVIA MURDER PARTY 2 DOES NOT WORK AND LIKELY NEVER WILL DUE TO PRE-LOADING AN INSANE AMOUNT OF ASSETS. QUIPLASH 3 WORKS HOWEVER CAN CRASH TOWARDS THE END THRIPLASH. TEE-K-O FULLY WORKS.
+
 Once you have a patched copy, install the wuhb file inside it's own folder, then create a folder inside that folder called TJSPLoader.swf (Party Starter) or TJPPLoader.swf (Party Pack 7/Other Party packs). Open the new app called "Flashplayer-Emu" and run TJSPLoader.swf or TJPPLoader.swf. If it gets stuck on capturing images, restart the app.
 
 There is a forwarder that launches the game directly however I have not yet released it. Claude or whatever should be able to do that for you too.
