@@ -1,3 +1,9 @@
+TO GET THIS WORKING YOU NEED A PATCHED COPY OF THE JACKBOX PARTY PACK 7 OR THE JACKBOX PARTY STARTER.
+I cannot release these files and I have not released a full guide on how to yet, but basically, tell your Claude, Codex or whatever that:
+- All the fmod audio needs to be converted to MP3 Files
+- All the Criware Videos need to be converted to flv files
+- There is a slight bug in Jackbox's code that will prevent it running that can be fixed using FFDEC or Flash Professional.
+  and it should be able to point you in the right direction
 <p align="center">
   <img src="docs/banner.png" alt="Flashplayer Emu logo" width="720">
 </p>
