@@ -2,7 +2,9 @@ TO GET THIS WORKING YOU NEED A PATCHED COPY OF THE JACKBOX PARTY PACK 7 OR THE J
 I cannot release these files and I have not released a full guide on how to yet, but basically, tell your Claude, Codex or whatever that:
 - All the fmod audio needs to be converted to MP3 Files
 - All the Criware Videos need to be converted to flv files
+- You need to do a "find and replace like thing" (can't remember what I did tbh) to replace any and all mentions of "usm" with "flv" and "ogg" with "mp3"
 - There is a slight bug in Jackbox's code that will prevent it running that can be fixed using FFDEC or Flash Professional.
+- Various other things Claude needs to work out
   and it should be able to point you in the right direction
 
   TRIVIA MURDER PARTY 2 DOES NOT WORK AND LIKELY NEVER WILL DUE TO PRE-LOADING AN INSANE AMOUNT OF ASSETS. QUIPLASH 3 WORKS HOWEVER CAN CRASH TOWARDS THE END THRIPLASH. TEE-K-O FULLY WORKS.
