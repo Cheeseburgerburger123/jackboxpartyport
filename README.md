@@ -1,15 +1,16 @@
 TO GET THIS WORKING YOU NEED A PATCHED COPY OF THE JACKBOX PARTY PACK 7 OR THE JACKBOX PARTY STARTER. THIS MAY WORK WITH OTHER PACKS, HOWEVER I HAVE NOT TESTED. THIS DOES NOT WORK WITH THE STANDALONE GAMES SUCH AS DRAWFUL 2.
-I cannot release these files and I have not released a full guide on how to yet, but basically, tell your Claude, Codex or whatever that:
+I cannot release these files and I have not released a full guide on how to yet, but basically, tell your Claude, Codex to read this file or tell it to do this:
 - All the fmod audio needs to be converted to MP3 Files
 - All the Criware Videos need to be converted to flv files
 - You need to do a "find and replace like thing" (can't remember what I did tbh) to replace any and all mentions of "usm" with "flv" and "ogg" with "mp3"
+- You need an fmod index file. I am not sure if this file counts as copyright or not, and I might release it eventually. Claude can help you with this, you need to play a full round of Quiplash 3 and Tee-KO (without restarting the console or closing the game) then look for the names of the audio files in fmod format it tried to call and make a json file with those and the name of the new MP3 file.
 - There is a slight bug in Jackbox's code that will prevent it running that can be fixed using FFDEC or Flash Professional.
 - Various other things Claude needs to work out
   and it should be able to point you in the right direction
 
   TRIVIA MURDER PARTY 2 DOES NOT WORK AND LIKELY NEVER WILL DUE TO PRE-LOADING AN INSANE AMOUNT OF ASSETS. QUIPLASH 3 WORKS HOWEVER CAN CRASH TOWARDS THE END THRIPLASH. TEE-K-O FULLY WORKS.
 
-Once you have a patched copy, install the wuhb file inside it's own folder, then create a folder inside that folder called TJSPLoader.swf (Party Starter) or TJPPLoader.swf (Party Pack 7/Other Party packs). Open the new app called "Flashplayer-Emu" and run TJSPLoader.swf or TJPPLoader.swf. If it gets stuck on capturing images, restart the app.
+Once you have a patched copy, install the wuhb file inside it's own folder, then create a folder inside that folder called swf, then create a folder inside that folder called TJSPLoader.swf (Party Starter) or TJPPLoader.swf (Party Pack 7/Other Party packs). Open the new app called "Flashplayer-Emu" and run TJSPLoader.swf or TJPPLoader.swf. If it gets stuck on capturing images, restart the app.
 
 There is a forwarder that launches the game directly however I have not yet released it. Claude or whatever should be able to do that for you too.
 <p align="center">
