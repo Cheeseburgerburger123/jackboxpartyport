@@ -146,8 +146,7 @@ static void close_decoder(Decoder* d) {
     H264DECFlush(d->mem);
     H264DECEnd(d->mem);
     H264DECClose(d->mem);
-    keep_memory(d->mem, d->mem_size);
-    free(d->fb);
+    keep_memory(d->mem, d->mem_size); // (the picture buffer is part of it)
     free(d->stream);
     memset(d, 0, sizeof(*d));
 }
@@ -207,11 +206,15 @@ uint32_t gfx_h264_open(uint32_t w, uint32_t h) {
     }
     uint32_t pitch = (aw + 255) & ~255u;
     d->fb_size = pitch * ah * 3 / 2;
-    uint32_t mem_size = size;
-    d->mem = take_kept_memory(size, &mem_size);
+    // The picture buffer goes at the end of the decoder's own block, so a kept block brings both back. It used to be
+    // a separate allocation: with the heap nearly full that small one failed, and from then on every new video (each
+    // loop of a background, the credits) stayed black (Quiplash 3's last round).
+    uint32_t fb_at = (size + 0xff) & ~0xffu, total = fb_at + d->fb_size;
+    uint32_t mem_size = total;
+    d->mem = take_kept_memory(total, &mem_size);
     if (!d->mem) {
-        d->mem = alloc_decoder_memory(size);
-        mem_size = size;
+        d->mem = alloc_decoder_memory(total);
+        mem_size = total;
     }
     if (!d->mem) { // the kept blocks were all too small: give them back and try once more
         for (int i = 0; i < KEPT_BLOCKS; i++) {
@@ -219,19 +222,17 @@ uint32_t gfx_h264_open(uint32_t w, uint32_t h) {
             g_kept[i] = NULL;
             g_kept_size[i] = 0;
         }
-        d->mem = alloc_decoder_memory(size);
+        d->mem = alloc_decoder_memory(total);
     }
     d->mem_size = mem_size;
-    d->fb = (uint8_t*)memalign(0x100, d->fb_size);
-    if (!d->mem || !d->fb) {
-        snprintf(m, sizeof(m), "H.264: out of memory for %ux%u (decoder %u KB%s, picture %u KB%s)", (unsigned)w, (unsigned)h,
-                 (unsigned)(size >> 10), d->mem ? "" : " failed", (unsigned)(d->fb_size >> 10), d->fb ? "" : " failed");
+    if (!d->mem) {
+        snprintf(m, sizeof(m), "H.264: out of memory for %ux%u (decoder %u KB + picture %u KB)", (unsigned)w, (unsigned)h,
+                 (unsigned)(size >> 10), (unsigned)(d->fb_size >> 10));
         plat_log(1, m);
-        if (d->mem) keep_memory(d->mem, d->mem_size);
-        free(d->fb);
         memset(d, 0, sizeof(*d));
         return 0;
     }
+    d->fb = (uint8_t*)d->mem + fb_at;
     snprintf(m, sizeof(m), "H.264: decoder for %ux%u (level %d.%d), %u KB", (unsigned)w, (unsigned)h, level / 10, level % 10,
              (unsigned)(size >> 10));
     plat_log(2, m);
@@ -256,9 +257,21 @@ uint32_t gfx_h264_open(uint32_t w, uint32_t h) {
     return id;
 }
 
-static uint8_t clamp8(int v) {
-    return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+// 0..255 by table lookup: the compare-and-branch version was about a third of the conversion's time, and the
+// conversion of background videos (10 ms a picture) a good part of each frame in Quiplash 3. Sums >> 8 stay
+// within -300..560.
+#define CLIP_OFFSET 384
+static uint8_t g_clip[1024];
+
+static void init_clip(void) {
+    if (g_clip[1023]) return;
+    for (int i = 0; i < 1024; i++) {
+        int v = i - CLIP_OFFSET;
+        g_clip[i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
 }
+
+#define CLIP(v) ((uint32_t)g_clip[((v) >> 8) + CLIP_OFFSET])
 
 // Returns 1 if a new picture went into the texture.
 int gfx_h264_decode(uint32_t id, uint32_t tex, const uint8_t* data, uint32_t len) {
@@ -302,6 +315,7 @@ int gfx_h264_decode(uint32_t id, uint32_t tex, const uint8_t* data, uint32_t len
     uint32_t pitch = 0;
     uint8_t* dst = gfx_tex_update_begin(tex, 0, 0, &pitch);
     if (!dst) return 0;
+    init_clip();
     const uint8_t* yp = d->out;
     const uint8_t* uvp = d->out + (size_t)d->out_line * ((d->out_h + 15) & ~15);
     for (int y = 0; y < h; y++) {
@@ -313,16 +327,13 @@ int gfx_h264_decode(uint32_t id, uint32_t tex, const uint8_t* data, uint32_t len
             int u = (int)uvl[x] - 128, v = (int)uvl[x + 1] - 128;
             int rv = 409 * v + 128, gv = 128 - 100 * u - 208 * v, bu = 516 * u + 128;
             int c0 = 298 * ((int)yl[x] - 16), c1 = 298 * ((int)yl[x + 1] - 16);
-            o[x] = (uint32_t)clamp8((c0 + rv) >> 8) << 24 | (uint32_t)clamp8((c0 + gv) >> 8) << 16 |
-                   (uint32_t)clamp8((c0 + bu) >> 8) << 8 | 255u;
-            o[x + 1] = (uint32_t)clamp8((c1 + rv) >> 8) << 24 | (uint32_t)clamp8((c1 + gv) >> 8) << 16 |
-                       (uint32_t)clamp8((c1 + bu) >> 8) << 8 | 255u;
+            o[x] = CLIP(c0 + rv) << 24 | CLIP(c0 + gv) << 16 | CLIP(c0 + bu) << 8 | 255u;
+            o[x + 1] = CLIP(c1 + rv) << 24 | CLIP(c1 + gv) << 16 | CLIP(c1 + bu) << 8 | 255u;
         }
         if (x < w) {
             int u = (int)uvl[x & ~1] - 128, v = (int)uvl[x | 1] - 128;
             int c = 298 * ((int)yl[x] - 16) + 128;
-            o[x] = (uint32_t)clamp8((c + 409 * v) >> 8) << 24 | (uint32_t)clamp8((c - 100 * u - 208 * v) >> 8) << 16 |
-                   (uint32_t)clamp8((c + 516 * u) >> 8) << 8 | 255u;
+            o[x] = CLIP(c + 409 * v) << 24 | CLIP(c - 100 * u - 208 * v) << 16 | CLIP(c + 516 * u) << 8 | 255u;
         }
     }
     gfx_tex_update_end(tex, 0, (uint32_t)h);
