@@ -50,6 +50,7 @@ typedef struct {
     uint32_t drawn_epoch; // when a draw last read it (see gfx_tex_update)
     int target_dirty;     // drawn into, and may not have reached memory yet (see settle_target)
     uint32_t mips_loaded; // bit n: mip level n + 1 has been uploaded (see gfx_tex_mip)
+    uint32_t retry_frame, db_retry_frame; // memory asked for again only once a frame (see tex_ok)
 } Tex;
 
 static Mesh* g_meshes;
@@ -59,6 +60,7 @@ static uint32_t g_ntexs;
 static Tex g_screen;
 static Tex g_game_screen; // what games draw into (tiled)
 static Tex* g_shown = &g_screen; // whichever of the two has the latest picture
+static uint32_t g_frame_no;
 
 static WHBGfxShaderGroup g_shader;
 static uint32_t u_view, u_world0, u_world1, u_uv0, u_uv1, u_mult, u_add, u_params, s_tex;
@@ -308,6 +310,14 @@ static void release_pending_now(void) {
 }
 
 static int g_heap_next;
+static int g_gpu_short;               // an allocation failed: the game should let go of what it no longer uses
+static uint32_t g_alloc_failed_frame; // (frame number + 1) when one last failed: no more retries that frame
+
+int gfx_gpu_short_take(void) {
+    int short_ = g_gpu_short;
+    g_gpu_short = 0;
+    return short_;
+}
 
 static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
     if (!size) size = 4;
@@ -324,11 +334,26 @@ static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
     }
     if (p && !in_pool(p)) g_small_heap_bytes += size;
     if (!p) {
+        g_gpu_short = 1;
+        g_alloc_failed_frame = g_frame_no + 1;
         static uint32_t reported;
         if (reported++ < 5) {
-            char m[96];
-            snprintf(m, sizeof(m), "out of GPU memory (%u MB in %u blocks in use, %u KB asked)",
-                     (unsigned)(g_gpu_bytes >> 20), (unsigned)g_gpu_blocks, (unsigned)(size >> 10));
+            // Where it went: pictures (with their mip levels and depth buffers) and everything else (shapes, video, ...).
+            uint64_t tex_bytes = 0;
+            uint32_t ntex = 0;
+            for (uint32_t i = 1; i < g_ntexs; i++) {
+                Tex* t = &g_texs[i];
+                if (!t->used || !t->tex.surface.image) continue;
+                ntex++;
+                tex_bytes += t->tex.surface.imageSize + (t->tex.surface.mipmaps ? t->tex.surface.mipmapSize : 0);
+                if (t->has_target && t->db.surface.image) tex_bytes += t->db.surface.imageSize;
+            }
+            char m[192];
+            snprintf(m, sizeof(m),
+                     "out of GPU memory (%u MB in %u blocks in use, %u KB asked): pictures %u MB in %u, the rest %u MB",
+                     (unsigned)(g_gpu_bytes >> 20), (unsigned)g_gpu_blocks, (unsigned)(size >> 10),
+                     (unsigned)(tex_bytes >> 20), (unsigned)ntex,
+                     (unsigned)((g_gpu_bytes > tex_bytes ? g_gpu_bytes - tex_bytes : 0) >> 20));
             plat_log(0, m);
         }
         return NULL;
@@ -382,7 +407,10 @@ static void set_tex_surface(Tex* t, uint32_t w, uint32_t h, int clear) {
     GX2CalcSurfaceSizeAndAlignment(&t->tex.surface);
     GX2InitTextureRegs(&t->tex);
     t->tex.surface.image = gpu_alloc(t->tex.surface.imageSize, t->tex.surface.alignment);
-    if (!t->tex.surface.image) return; // (flushing a NULL image crashed the console: DSI at address 0)
+    if (!t->tex.surface.image) { // (flushing a NULL image crashed the console: DSI at address 0)
+        t->retry_frame = g_frame_no + 1; // (asked again from the next frame on, see tex_ok)
+        return;
+    }
     if (!clear) return;
     rw_zero_fast(t->tex.surface.image, t->tex.surface.imageSize);
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, t->tex.surface.image, t->tex.surface.imageSize);
@@ -417,7 +445,49 @@ static void make_target(Tex* t) {
     if (t->db.surface.image) {
         GX2ClearDepthStencilEx(&t->db, 1.0f, 0, GX2_CLEAR_FLAGS_BOTH);
         GX2SetContextState(g_ctx); // (clears reset the context state)
+    } else {
+        t->db_retry_frame = g_frame_no + 1;
     }
+}
+
+// A picture that couldn't get memory (GPU memory full) has no image. Drawing with it or into it anyway had the
+// GPU read and write address 0: striped garbage on screen, then a crash (Quiplash 3's final round and credits).
+// It asks for memory again once a frame, and until it gets some it's left out (starting clear: what was
+// uploaded into it before is lost).
+static int tex_ok(Tex* t) {
+    GX2Surface* s = &t->tex.surface;
+    if (!s->image && !g_gpu_lost && s->imageSize && t->retry_frame != g_frame_no + 1 &&
+        g_alloc_failed_frame != g_frame_no + 1) {
+        t->retry_frame = g_frame_no + 1;
+        s->image = gpu_alloc(s->imageSize, s->alignment);
+        if (s->image) {
+            rw_zero_fast(s->image, s->imageSize);
+            GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, s->image, s->imageSize);
+            t->mips_loaded = 0;
+            if (t->has_target) {
+                t->cb.surface.image = s->image;
+                GX2InitColorBufferRegs(&t->cb);
+            }
+        }
+    }
+    return s->image != NULL;
+}
+
+// The same for a picture drawn into: it needs its own memory and its depth/stencil buffer.
+static int target_ok(Tex* t) {
+    if (!tex_ok(t)) return 0;
+    make_target(t);
+    GX2DepthBuffer* db = &t->db;
+    if (!db->surface.image && !g_gpu_lost && db->surface.imageSize && t->db_retry_frame != g_frame_no + 1 &&
+        g_alloc_failed_frame != g_frame_no + 1) {
+        t->db_retry_frame = g_frame_no + 1;
+        db->surface.image = gpu_alloc(db->surface.imageSize, db->surface.alignment);
+        if (db->surface.image) {
+            GX2ClearDepthStencilEx(db, 1.0f, 0, GX2_CLEAR_FLAGS_BOTH);
+            GX2SetContextState(g_ctx);
+        }
+    }
+    return db->surface.image != NULL;
 }
 
 static void free_tex(Tex* t) {
@@ -487,7 +557,11 @@ uint32_t gfx_mesh_create(const RwVertex* v, uint32_t nverts, const uint32_t* idx
     m->nidx = nidx;
     m->verts = (RwVertex*)gpu_alloc_ex(nverts * sizeof(RwVertex), GX2_VERTEX_BUFFER_ALIGNMENT, 1);
     m->idx = (uint32_t*)gpu_alloc_ex(nidx * 4, GX2_INDEX_BUFFER_ALIGNMENT, 1);
-    if (!m->verts || !m->idx) {
+    if (!m->verts || !m->idx) { // (both or neither: a mesh drawn with no index buffer read address 0)
+        defer_free(m->verts);
+        defer_free(m->idx);
+        m->verts = NULL;
+        m->idx = NULL;
         m->nidx = 0;
         return id;
     }
@@ -742,7 +816,7 @@ static uint32_t g_c3d_nbufs;
 static C3dProg* g_c3d_progs;
 static uint32_t g_c3d_nprogs;
 static FetchEntry g_fetch[FETCH_CACHE];
-static uint32_t g_frame_no, g_fetch_clock;
+static uint32_t g_fetch_clock;
 static int g_glsl_ready;
 static GX2Sampler g_c3d_samplers[24]; // [mip none/nearest/linear][wrap 0..3][linear]
 
@@ -1116,8 +1190,7 @@ static GX2FetchShader* fetch_shader(uint32_t prog_id, const C3dProg* pr, const u
 }
 
 static Tex* c3d_target(uint32_t id) {
-    if (id >= g_ntexs || !g_texs[id].used) return NULL;
-    make_target(&g_texs[id]);
+    if (id >= g_ntexs || !g_texs[id].used || !target_ok(&g_texs[id])) return NULL;
     return &g_texs[id];
 }
 
@@ -1181,7 +1254,7 @@ void gfx_c3d_draw(const uint32_t* w, uint32_t n) {
     for (int i = 0; i < 8; i++) {
         const uint32_t* tx = &w[TEXS + i * 4];
         // (tx[1] marks a cube texture: a 2D strip of 6 faces that the GLSL samples itself, see context3d.rs)
-        if (pr->samp_loc[i] < 0 || !tx[0] || tx[0] >= g_ntexs || !g_texs[tx[0]].used) continue;
+        if (pr->samp_loc[i] < 0 || !tx[0] || tx[0] >= g_ntexs || !g_texs[tx[0]].used || !tex_ok(&g_texs[tx[0]])) continue;
         GX2SetPixelTexture(&g_texs[tx[0]].tex, (uint32_t)pr->samp_loc[i]);
         GX2SetPixelSampler(&g_c3d_samplers[(tx[3] >> 1 & 3) % 3 * 8 + ((tx[2] & 3) << 1 | (tx[3] & 1))], (uint32_t)pr->samp_loc[i]);
     }
@@ -1362,7 +1435,7 @@ static void end_target(Tex* t) {
 }
 
 static void draw_mesh(const Mesh* m, uint32_t first, uint32_t count, GX2PrimitiveMode mode) {
-    if (!m->verts || !count) return;
+    if (!m->verts || !m->idx || !count) return;
     GX2SetAttribBuffer(0, 0x7fffffff, sizeof(RwVertex), m->verts);
     GX2DrawIndexedEx(mode, count, GX2_INDEX_TYPE_U32, m->idx + first, 0, 1);
 }
@@ -1373,7 +1446,7 @@ void gfx_frame(uint32_t target, const uint32_t* c, uint32_t n) {
     if (target) {
         if (target >= g_ntexs || !g_texs[target].used) return;
         t = &g_texs[target];
-        make_target(t);
+        if (!target_ok(t)) return;
         // The GPU keeps drawn pixels in a cache and writes them out later: a picture updated right after being
         // drawn into, without waiting, came out with black blocks on the console (Moto X3M's backgrounds).
         t->drawn_epoch = g_epoch;
@@ -1408,7 +1481,7 @@ void gfx_frame(uint32_t target, const uint32_t* c, uint32_t n) {
             if (kind == RW_KIND_BITMAP || kind == RW_KIND_GRADIENT || kind == RW_KIND_RAW) {
                 uint32_t tex = c[i];
                 const uint32_t* uv;
-                Tex* tx = (tex < g_ntexs && g_texs[tex].used) ? &g_texs[tex] : NULL;
+                Tex* tx = (tex < g_ntexs && g_texs[tex].used && tex_ok(&g_texs[tex])) ? &g_texs[tex] : NULL;
                 if (kind != RW_KIND_GRADIENT) {
                     uint32_t flags = c[i + 1];
                     if (tx) GX2SetPixelSampler(&g_samplers[flags & 3], s_tex);
@@ -1666,11 +1739,11 @@ void gfx_tex_copy(uint32_t dst, uint32_t src) {
     if (!g_filters_ok || g_gpu_lost || dst >= g_ntexs || !g_texs[dst].used) return;
     Tex* s = &g_game_screen;
     if (src) {
-        if (src >= g_ntexs || !g_texs[src].used) return;
+        if (src >= g_ntexs || !g_texs[src].used || !tex_ok(&g_texs[src])) return;
         s = &g_texs[src];
     }
     Tex* d = &g_texs[dst];
-    make_target(d);
+    if (!target_ok(d)) return;
     make_quad();
     g_filter_state_set = 0;
     uint32_t w = d->tex.surface.width, h = d->tex.surface.height;
@@ -1725,7 +1798,7 @@ int gfx_pb_run(uint32_t program, uint32_t target, const uint32_t* textures, cons
     if (target) {
         if (target >= g_ntexs || !g_texs[target].used) return 0;
         t = &g_texs[target];
-        make_target(t);
+        if (!target_ok(t)) return 0;
     } else {
         g_shown = t;
     }
@@ -1754,7 +1827,9 @@ int gfx_pb_run(uint32_t program, uint32_t target, const uint32_t* textures, cons
     }
     for (uint32_t i = 0; i < p->samplerVarCount; i++) {
         int n = name_number(p->samplerVars[i].name, "binding_") - 6;
-        if (n < 0 || n >= 8 || !textures[n] || textures[n] >= g_ntexs || !g_texs[textures[n]].used) continue;
+        if (n < 0 || n >= 8 || !textures[n] || textures[n] >= g_ntexs || !g_texs[textures[n]].used ||
+            !tex_ok(&g_texs[textures[n]]))
+            continue;
         g_texs[textures[n]].drawn_epoch = g_epoch;
         uint32_t loc = p->samplerVars[i].location;
         GX2SetPixelTexture(&g_texs[textures[n]].tex, loc);
@@ -1781,12 +1856,12 @@ int gfx_blend_layer(uint32_t target, uint32_t layer, uint32_t mode, uint32_t mas
         tried = 1;
         if (!g_filters_ok) init_filters();
     }
-    if (!g_filters_ok || g_gpu_lost || layer >= g_ntexs || !g_texs[layer].used) return 0;
+    if (!g_filters_ok || g_gpu_lost || layer >= g_ntexs || !g_texs[layer].used || !tex_ok(&g_texs[layer])) return 0;
     Tex* dst = &g_game_screen;
     if (target) {
         if (target >= g_ntexs || !g_texs[target].used) return 0;
         dst = &g_texs[target];
-        make_target(dst);
+        if (!target_ok(dst)) return 0;
     }
     uint32_t w = dst->tex.surface.width, h = dst->tex.surface.height;
     if (!scratch_size(w, h)) return 0;
@@ -1831,8 +1906,7 @@ int gfx_filter(uint32_t kind, uint32_t src, uint32_t sx, uint32_t sy, uint32_t s
     Tex* d = &g_texs[dst];
     s->drawn_epoch = g_epoch;
     d->drawn_epoch = g_epoch;
-    make_target(d);
-    if (!d->db.surface.image || !scratch_size(sw + 2, sh + 2)) return 0;
+    if (!tex_ok(s) || !target_ok(d) || !scratch_size(sw + 2, sh + 2)) return 0;
     Tex* a = &g_scratch[0];
     Tex* b = &g_scratch[1];
     Tex* c = kind == 2 || kind == 4 ? &g_scratch[2] : NULL;

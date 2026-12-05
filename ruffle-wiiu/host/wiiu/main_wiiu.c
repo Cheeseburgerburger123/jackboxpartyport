@@ -476,6 +476,7 @@ static uint8_t* g_res_low; // the lowest byte the game's memory uses (it grows d
 
 static void* take_reserve(uint64_t min_bytes, uint64_t max_bytes, uint64_t* size_out);
 uintptr_t gfx_pool_top(void);
+int gfx_gpu_short_take(void);
 
 void* rw_mem_reserve(uint64_t min_bytes, uint64_t max_bytes, uint64_t* size_out) {
     if (!g_res) g_res = take_reserve(min_bytes, max_bytes, &g_res_size);
@@ -2003,6 +2004,14 @@ static int run_game(const char* path, uint8_t* canvas) {
                 } else if (used + ((uintptr_t)32 << 20) < collected_at) {
                     collected_at = used;
                 }
+            }
+            // A picture, shape or video couldn't get GPU memory (Quiplash 3's last round): the game's dropped pictures
+            // go now rather than whenever the engine gets to them. At most every 2 s: a collection takes a while.
+            static OSTime gpu_collected;
+            if (gfx_gpu_short_take() && OSTicksToMilliseconds(OSGetSystemTime() - gpu_collected) >= 2000) {
+                rw_core_collect();
+                logf_("GPU memory ran out: freed what the game no longer uses");
+                gpu_collected = OSGetSystemTime();
             }
         }        if (changed) { // what the player sees: a game made for 30 fps shows 30 here when it's on speed
             game_frames++;

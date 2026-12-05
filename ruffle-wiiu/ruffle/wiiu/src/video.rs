@@ -116,7 +116,7 @@ impl HostVideoBackend {
             }
         }
         if released > 0 {
-            host::log(0, &format!("video: released {released} finished stream(s)"));
+            host::log(2, &format!("video: released {released} finished stream(s)"));
         }
     }
 }
