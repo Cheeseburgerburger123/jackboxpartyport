@@ -76,11 +76,23 @@ static void** g_prev_pending; // freed during the frame the GPU may still be dra
 static uint32_t g_prev_npending, g_prev_cap;
 static OSTime g_prev_ts;      // that frame's last command
 
+static void gpu_free_now(void* p);
+static void gpu_sync(void);
+
 static void defer_free(void* p) {
     if (!p) return;
     if (g_npending == g_cappending) {
-        g_cappending = g_cappending ? g_cappending * 2 : 1024;
-        g_pending = (void**)realloc(g_pending, sizeof(void*) * g_cappending);
+        uint32_t cap = g_cappending ? g_cappending * 2 : 1024;
+        void** grown = (void**)realloc(g_pending, sizeof(void*) * cap);
+        if (!grown) {
+            // No memory left even for the list (Quiplash 3 crashed here freeing 20,000 shapes at the end of a game,
+            // with the C heap full): wait for the GPU instead and free it straight away.
+            gpu_sync();
+            gpu_free_now(p);
+            return;
+        }
+        g_pending = grown;
+        g_cappending = cap;
     }
     g_pending[g_npending++] = p;
 }
@@ -326,8 +338,10 @@ static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
     int pool_first = !g_heap_next && (size >= POOL_FROM || g_small_heap_bytes >= SMALL_HEAP_MAX);
     void* p = pool_first ? pool_alloc(size, align) : raw_gpu_alloc(size, align, tail);
     if (!p) p = pool_first ? raw_gpu_alloc(size, align, tail) : pool_alloc(size, align);
-    if (!p && !g_gpu_lost) {
-        // Out of memory: what's only waiting for the GPU may be enough. Then try once more.
+    if (!p && !g_gpu_lost && g_alloc_failed_frame != g_frame_no + 1) {
+        // Out of memory: what's only waiting for the GPU may be enough. Then try once more. Only once a frame: after
+        // a failure the wait freed nothing more, and waiting for every picture and shape asked for afterwards brought
+        // Quiplash 3's final round down to 10-20 fps.
         release_pending_now();
         p = pool_alloc(size, align);
         if (!p) p = raw_gpu_alloc(size, align, tail);
@@ -336,23 +350,53 @@ static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
     if (!p) {
         g_gpu_short = 1;
         g_alloc_failed_frame = g_frame_no + 1;
-        static uint32_t reported;
-        if (reported++ < 5) {
-            // Where it went: pictures (with their mip levels and depth buffers) and everything else (shapes, video, ...).
-            uint64_t tex_bytes = 0;
-            uint32_t ntex = 0;
+        static uint32_t reported, reported_frame;
+        // The first few, then one every ~30 s to show how it changes over a game.
+        if (reported < 3 || g_frame_no - reported_frame >= 1800) {
+            reported++;
+            reported_frame = g_frame_no;
+            // Where it went: pictures drawn into (colour + depth/stencil), plain pictures (with their mip levels, and the
+            // largest few) and everything else (shapes, video, ...).
+            uint64_t tgt_bytes = 0, tgt_db = 0, pic_bytes = 0;
+            uint32_t ntgt = 0, npic = 0;
+            uint32_t big_w[5] = { 0 }, big_h[5] = { 0 }, big_kb[5] = { 0 };
             for (uint32_t i = 1; i < g_ntexs; i++) {
                 Tex* t = &g_texs[i];
                 if (!t->used || !t->tex.surface.image) continue;
-                ntex++;
-                tex_bytes += t->tex.surface.imageSize + (t->tex.surface.mipmaps ? t->tex.surface.mipmapSize : 0);
-                if (t->has_target && t->db.surface.image) tex_bytes += t->db.surface.imageSize;
+                uint32_t b = t->tex.surface.imageSize + (t->tex.surface.mipmaps ? t->tex.surface.mipmapSize : 0);
+                if (t->has_target) {
+                    ntgt++;
+                    tgt_bytes += b;
+                    if (t->db.surface.image) tgt_db += t->db.surface.imageSize;
+                    continue;
+                }
+                npic++;
+                pic_bytes += b;
+                uint32_t kb = b >> 10;
+                for (int k = 0; k < 5; k++) {
+                    if (kb <= big_kb[k]) continue;
+                    for (int j = 4; j > k; j--) {
+                        big_kb[j] = big_kb[j - 1];
+                        big_w[j] = big_w[j - 1];
+                        big_h[j] = big_h[j - 1];
+                    }
+                    big_kb[k] = kb;
+                    big_w[k] = t->tex.surface.width;
+                    big_h[k] = t->tex.surface.height;
+                    break;
+                }
             }
-            char m[192];
+            uint64_t tex_bytes = tgt_bytes + tgt_db + pic_bytes;
+            char m[384];
             snprintf(m, sizeof(m),
-                     "out of GPU memory (%u MB in %u blocks in use, %u KB asked): pictures %u MB in %u, the rest %u MB",
+                     "out of GPU memory (%u MB in %u blocks in use, %u KB asked): drawn-into pictures %u MB + depth %u MB in %u, "
+                     "plain pictures %u MB in %u (largest %ux%u %ux%u %ux%u %ux%u %ux%u), the rest %u MB",
                      (unsigned)(g_gpu_bytes >> 20), (unsigned)g_gpu_blocks, (unsigned)(size >> 10),
-                     (unsigned)(tex_bytes >> 20), (unsigned)ntex,
+                     (unsigned)(tgt_bytes >> 20), (unsigned)(tgt_db >> 20), (unsigned)ntgt,
+                     (unsigned)(pic_bytes >> 20), (unsigned)npic,
+                     (unsigned)big_w[0], (unsigned)big_h[0], (unsigned)big_w[1], (unsigned)big_h[1],
+                     (unsigned)big_w[2], (unsigned)big_h[2], (unsigned)big_w[3], (unsigned)big_h[3],
+                     (unsigned)big_w[4], (unsigned)big_h[4],
                      (unsigned)((g_gpu_bytes > tex_bytes ? g_gpu_bytes - tex_bytes : 0) >> 20));
             plat_log(0, m);
         }

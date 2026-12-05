@@ -2006,12 +2006,24 @@ static int run_game(const char* path, uint8_t* canvas) {
                 }
             }
             // A picture, shape or video couldn't get GPU memory (Quiplash 3's last round): the game's dropped pictures
-            // go now rather than whenever the engine gets to them. At most every 2 s: a collection takes a while.
-            static OSTime gpu_collected;
-            if (gfx_gpu_short_take() && OSTicksToMilliseconds(OSGetSystemTime() - gpu_collected) >= 2000) {
-                rw_core_collect();
-                logf_("GPU memory ran out: freed what the game no longer uses");
-                gpu_collected = OSGetSystemTime();
+            // go now rather than whenever the engine gets to them. A collection of a 500 MB game takes a while, and
+            // while the game really is using all it has they free nothing: one every 3 s made the last round crawl.
+            // So the wait doubles after each (5 s up to 60 s), back to 5 s once memory has been fine for 30 s.
+            static OSTime gpu_collected, gpu_short_last;
+            static uint32_t gpu_wait_ms = 5000;
+            if (gfx_gpu_short_take()) {
+                OSTime now = OSGetSystemTime();
+                if (gpu_short_last && OSTicksToMilliseconds(now - gpu_short_last) >= 30000) gpu_wait_ms = 5000;
+                gpu_short_last = now;
+                if (!gpu_collected || OSTicksToMilliseconds(now - gpu_collected) >= gpu_wait_ms) {
+                    uint32_t gpu_mb, gpu_blocks;
+                    gfx_gx2_memory(&gpu_mb, &gpu_blocks);
+                    rw_core_collect();
+                    logf_("GPU memory ran out (%u MB in use): freed what the game no longer uses, next in %u s at the earliest",
+                          (unsigned)gpu_mb, (unsigned)((gpu_wait_ms * 2 > 60000 ? 60000 : gpu_wait_ms * 2) / 1000));
+                    gpu_collected = now;
+                    gpu_wait_ms = gpu_wait_ms * 2 > 60000 ? 60000 : gpu_wait_ms * 2;
+                }
             }
         }        if (changed) { // what the player sees: a game made for 30 fps shows 30 here when it's on speed
             game_frames++;
