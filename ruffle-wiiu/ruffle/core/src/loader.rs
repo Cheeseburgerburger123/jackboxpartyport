@@ -1492,8 +1492,23 @@ pub fn load_sound_avm2<'gc>(
             }
 
             match response {
-                Ok((body, _, _, _)) => {
-                    let handle = uc.audio.register_mp3(&body)?;
+                Ok((body, url, _, _)) => {
+                    let handle = match uc.audio.register_mp3(&body) {
+                        Ok(handle) => handle,
+                        Err(e) => {
+                            // Returning here sent the game neither "complete" nor "ioError", so a game
+                            // waiting for the sound waited forever: say it failed instead.
+                            tracing::error!("Sound {url:?} could not be used: {e}");
+                            let mut activation = Avm2Activation::from_nothing(uc);
+                            let io_error_evt = Avm2EventObject::io_error_event(
+                                &mut activation,
+                                "Error #2032: Stream Error",
+                                2032,
+                            );
+                            Avm2::dispatch_event(uc, io_error_evt, sound_object);
+                            return Ok(());
+                        }
+                    };
                     sound.set_sound(uc, handle);
 
                     let total_len = body.len();

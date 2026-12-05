@@ -1346,6 +1346,10 @@ impl<'gc> NetStream<'gc> {
         context: &mut UpdateContext<'gc>,
         values: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) {
+        let values: Vec<(&'a str, &'a str)> = values.into_iter().collect();
+        if let Some((_, code)) = values.iter().find(|(k, _)| *k == "code") {
+            tracing::info!("NetStream status: {code}");
+        }
         let object = self.0.avm_object.get();
         match object {
             Some(NetStreamKind::Avm1(object)) => {

@@ -445,6 +445,9 @@ impl<'gc> AudioManager<'gc> {
             }
         });
 
+        if !event_targets.is_empty() {
+            tracing::info!("sound: {} finished (soundComplete)", event_targets.len());
+        }
         for target in event_targets {
             let event = Avm2EventObject::bare_default_event(context, "soundComplete");
             Avm2::dispatch_event(context, event, target.into());
