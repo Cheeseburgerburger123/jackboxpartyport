@@ -46,6 +46,7 @@ typedef struct {
     GX2ColorBuffer cb;
     GX2DepthBuffer db;
     int has_target;
+    int db_shared; // db is the game screen's, borrowed: never tested or written (see target_ok_ex)
     int used;
     uint32_t drawn_epoch; // when a draw last read it (see gfx_tex_update)
     int target_dirty;     // drawn into, and may not have reached memory yet (see settle_target)
@@ -393,7 +394,7 @@ static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
                 if (t->has_target) {
                     ntgt++;
                     tgt_bytes += b;
-                    if (t->db.surface.image) tgt_db += t->db.surface.imageSize;
+                    if (t->db.surface.image && !t->db_shared) tgt_db += t->db.surface.imageSize;
                     continue;
                 }
                 npic++;
@@ -486,6 +487,68 @@ static void set_tex_surface(Tex* t, uint32_t w, uint32_t h, int clear) {
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, t->tex.surface.image, t->tex.surface.imageSize);
 }
 
+static void init_db(GX2DepthBuffer* db, uint32_t w, uint32_t h) {
+    memset(db, 0, sizeof(*db));
+    db->surface.width = w;
+    db->surface.height = h;
+    db->surface.depth = 1;
+    db->surface.mipLevels = 1;
+    db->surface.format = GX2_SURFACE_FORMAT_FLOAT_D24_S8;
+    db->surface.aa = GX2_AA_MODE1X;
+    db->surface.use = GX2_SURFACE_USE_DEPTH_BUFFER;
+    db->surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+    db->surface.tileMode = GX2_TILE_MODE_DEFAULT;
+    db->viewNumSlices = 1;
+    db->depthClear = 1.0f;
+    GX2CalcSurfaceSizeAndAlignment(&db->surface);
+    GX2InitDepthBufferRegs(db);
+}
+
+// Pictures drawn into needed a depth/stencil buffer each, as big as the picture: in Quiplash 3, 31 MB for 17 of them
+// while GPU memory ran out. Only masks use it (2D drawing has no depth), so until a mask is drawn into a picture it
+// borrows the game screen's: while no mask is on, the depth and stencil tests are off (set_mask(0, 0)) and the GPU
+// neither reads nor writes it. A picture bigger than the game screen still gets its own.
+static int shared_db_fits(Tex* t) {
+    GX2Surface* s = &g_game_screen.db.surface;
+    return s->image && t != &g_game_screen && t->tex.surface.width <= s->width && t->tex.surface.height <= s->height;
+}
+
+static void make_target(Tex* t);
+
+static void make_target_ex(Tex* t, int lazy) {
+    if (!lazy || t->has_target || !shared_db_fits(t)) {
+        make_target(t);
+        return;
+    }
+    t->target_dirty = 1;
+    memset(&t->cb, 0, sizeof(t->cb));
+    t->cb.surface = t->tex.surface;
+    t->cb.viewNumSlices = 1;
+    GX2InitColorBufferRegs(&t->cb);
+    t->db = g_game_screen.db;
+    t->db_shared = 1;
+    t->has_target = 1;
+}
+
+// A picture borrowing the game screen's depth buffer gets its own, starting clear (a mask is about to be drawn).
+// 0 if there's no memory for it.
+static int use_own_db(Tex* t) {
+    if (!t->db_shared) return t->db.surface.image != NULL;
+    if (g_gpu_lost || t->db_retry_frame == g_frame_no + 1 || g_alloc_failed_frame == g_frame_no + 1) return 0;
+    GX2DepthBuffer db;
+    init_db(&db, t->tex.surface.width, t->tex.surface.height);
+    db.surface.image = gpu_alloc(db.surface.imageSize, db.surface.alignment);
+    if (!db.surface.image) {
+        t->db_retry_frame = g_frame_no + 1;
+        return 0;
+    }
+    GX2ClearDepthStencilEx(&db, 1.0f, 0, GX2_CLEAR_FLAGS_BOTH);
+    GX2SetContextState(g_ctx); // (clears reset the context state)
+    t->db = db;
+    t->db_shared = 0;
+    return 1;
+}
+
 static void make_target(Tex* t) {
     t->target_dirty = 1; // (every draw into a picture comes through here)
     if (t->has_target) return;
@@ -494,20 +557,7 @@ static void make_target(Tex* t) {
     t->cb.viewNumSlices = 1;
     GX2InitColorBufferRegs(&t->cb);
 
-    memset(&t->db, 0, sizeof(t->db));
-    t->db.surface.width = t->tex.surface.width;
-    t->db.surface.height = t->tex.surface.height;
-    t->db.surface.depth = 1;
-    t->db.surface.mipLevels = 1;
-    t->db.surface.format = GX2_SURFACE_FORMAT_FLOAT_D24_S8;
-    t->db.surface.aa = GX2_AA_MODE1X;
-    t->db.surface.use = GX2_SURFACE_USE_DEPTH_BUFFER;
-    t->db.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
-    t->db.surface.tileMode = GX2_TILE_MODE_DEFAULT;
-    t->db.viewNumSlices = 1;
-    t->db.depthClear = 1.0f;
-    GX2CalcSurfaceSizeAndAlignment(&t->db.surface);
-    GX2InitDepthBufferRegs(&t->db);
+    init_db(&t->db, t->tex.surface.width, t->tex.surface.height);
     t->db.surface.image = gpu_alloc(t->db.surface.imageSize, t->db.surface.alignment);
     t->has_target = 1;
     // A picture is drawn into without a clear (BitmapData.draw keeps what's there), so its stencil must start at 0
@@ -543,10 +593,19 @@ static int tex_ok(Tex* t) {
     return s->image != NULL;
 }
 
-// The same for a picture drawn into: it needs its own memory and its depth/stencil buffer.
-static int target_ok(Tex* t) {
+// The same for a picture drawn into: it needs its own memory and a depth/stencil buffer. `lazy`: one with no mask
+// drawn yet may borrow the game screen's (see shared_db_fits); otherwise (Stage3D, Pixel Bender, a masked blend)
+// it gets its own now.
+static int target_ok_ex(Tex* t, int lazy) {
     if (!tex_ok(t)) return 0;
-    make_target(t);
+    make_target_ex(t, lazy);
+    if (t->db_shared) {
+        if (lazy && shared_db_fits(t)) {
+            t->db = g_game_screen.db; // (kept up to date: it's what gets bound)
+            return 1;
+        }
+        return use_own_db(t);
+    }
     GX2DepthBuffer* db = &t->db;
     if (!db->surface.image && !g_gpu_lost && db->surface.imageSize && t->db_retry_frame != g_frame_no + 1 &&
         g_alloc_failed_frame != g_frame_no + 1) {
@@ -560,10 +619,14 @@ static int target_ok(Tex* t) {
     return db->surface.image != NULL;
 }
 
+static int target_ok(Tex* t) {
+    return target_ok_ex(t, 0);
+}
+
 static void free_tex(Tex* t) {
     defer_free(t->tex.surface.image);
     if (t->tex.surface.mipmaps) defer_free(t->tex.surface.mipmaps);
-    if (t->has_target) defer_free(t->db.surface.image);
+    if (t->has_target && !t->db_shared) defer_free(t->db.surface.image);
     memset(t, 0, sizeof(*t));
 }
 
@@ -1526,24 +1589,39 @@ void gfx_frame(uint32_t target, const uint32_t* c, uint32_t n) {
     if (target) {
         if (target >= g_ntexs || !g_texs[target].used) return;
         t = &g_texs[target];
-        if (!target_ok(t)) return;
+        if (!target_ok_ex(t, 1)) return;
         // The GPU keeps drawn pixels in a cache and writes them out later: a picture updated right after being
         // drawn into, without waiting, came out with black blocks on the console (Moto X3M's backgrounds).
         t->drawn_epoch = g_epoch;
     }
     begin_target(t);
     uint32_t i = 0;
+    uint32_t blend = 0;
+    int mask_on = 0, no_mask_memory = 0; // (no memory for a mask: what it would cut out isn't drawn at all)
     while (i < n) {
         uint32_t op = c[i++];
         if (op == RW_OP_CLEAR) {
             GX2ClearColor(&t->cb, f(c[i]), f(c[i + 1]), f(c[i + 2]), f(c[i + 3]));
-            GX2ClearDepthStencilEx(&t->db, 1.0f, 0, GX2_CLEAR_FLAGS_BOTH);
+            if (!t->db_shared) GX2ClearDepthStencilEx(&t->db, 1.0f, 0, GX2_CLEAR_FLAGS_BOTH); // (not the game screen's)
             begin_target(t); // clears reset the context state
+            blend = 0;
+            mask_on = 0;
             i += 4;
         } else if (op == RW_OP_MASK) {
-            set_mask(c[i], c[i + 1]);
+            mask_on = c[i] != 0;
+            if (mask_on && t->db_shared) {
+                // The first mask in this picture: its own stencil from now on (a clear one, so set it all up again).
+                if (use_own_db(t)) {
+                    begin_target(t);
+                    set_blend(blend);
+                } else {
+                    no_mask_memory = 1;
+                }
+            }
+            if (!t->db_shared) set_mask(c[i], c[i + 1]);
             i += 2;
         } else if (op == RW_OP_BLEND) {
+            blend = c[i];
             set_blend(c[i]);
             i += 1;
         } else if (op == RW_OP_DRAW) {
@@ -1584,6 +1662,7 @@ void gfx_frame(uint32_t target, const uint32_t* c, uint32_t n) {
             }
             GX2SetPixelUniformReg(u_params, 4, params);
             if (mesh >= g_nmeshes || !g_meshes[mesh].used) continue;
+            if (mask_on && no_mask_memory && t->db_shared) continue;
             GX2PrimitiveMode mode = primitive == RW_PRIM_LINES ? GX2_PRIMITIVE_MODE_LINES
                                   : primitive == RW_PRIM_LINE_LOOP ? GX2_PRIMITIVE_MODE_LINE_LOOP
                                   : GX2_PRIMITIVE_MODE_TRIANGLES;
@@ -1823,7 +1902,7 @@ void gfx_tex_copy(uint32_t dst, uint32_t src) {
         s = &g_texs[src];
     }
     Tex* d = &g_texs[dst];
-    if (!target_ok(d)) return;
+    if (!target_ok_ex(d, 1)) return;
     make_quad();
     g_filter_state_set = 0;
     uint32_t w = d->tex.surface.width, h = d->tex.surface.height;
@@ -1941,7 +2020,7 @@ int gfx_blend_layer(uint32_t target, uint32_t layer, uint32_t mode, uint32_t mas
     if (target) {
         if (target >= g_ntexs || !g_texs[target].used) return 0;
         dst = &g_texs[target];
-        if (!target_ok(dst)) return 0;
+        if (!target_ok_ex(dst, mask_state == 0)) return 0;
     }
     uint32_t w = dst->tex.surface.width, h = dst->tex.surface.height;
     if (!scratch_size(w, h)) return 0;
@@ -1986,7 +2065,7 @@ int gfx_filter(uint32_t kind, uint32_t src, uint32_t sx, uint32_t sy, uint32_t s
     Tex* d = &g_texs[dst];
     s->drawn_epoch = g_epoch;
     d->drawn_epoch = g_epoch;
-    if (!tex_ok(s) || !target_ok(d) || !scratch_size(sw + 2, sh + 2)) return 0;
+    if (!tex_ok(s) || !target_ok_ex(d, 1) || !scratch_size(sw + 2, sh + 2)) return 0;
     Tex* a = &g_scratch[0];
     Tex* b = &g_scratch[1];
     Tex* c = kind == 2 || kind == 4 ? &g_scratch[2] : NULL;
