@@ -295,6 +295,7 @@ void w2c_rw_host_fill_words(struct w2c_rw* rw, u32 addr, u32 count, u32 value) {
 }
 
 void w2c_rw_host_tex_free(struct w2c_rw* rw, u32 id) { (void)rw; gfx_tex_free(id); }
+u32 w2c_rw_host_tex_blank(struct w2c_rw* rw, u32 id) { (void)rw; return gfx_tex_blank(id); }
 
 u32 w2c_rw_host_h264_open(struct w2c_rw* rw, u32 w, u32 h) {
     (void)rw;

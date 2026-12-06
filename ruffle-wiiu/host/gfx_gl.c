@@ -276,6 +276,12 @@ void gfx_tex_free(uint32_t id) {
     memset(&g_texs[id], 0, sizeof(Tex));
 }
 
+// (The PC test host doesn't run out of GPU memory.)
+uint32_t gfx_tex_blank(uint32_t id) {
+    (void)id;
+    return 0;
+}
+
 void gfx_tex_read(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t* out) {
     if (id >= g_ntexs || !g_texs[id].used) {
         memset(out, 0, (size_t)w * h * 4);

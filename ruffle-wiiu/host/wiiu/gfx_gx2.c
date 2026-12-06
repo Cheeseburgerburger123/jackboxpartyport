@@ -47,6 +47,7 @@ typedef struct {
     GX2DepthBuffer db;
     int has_target;
     int db_shared; // db is the game screen's, borrowed: never tested or written (see target_ok_ex)
+    int blank;     // its pixels were lost for want of memory: the game must upload them again (see gfx_tex_blank)
     int used;
     uint32_t drawn_epoch; // when a draw last read it (see gfx_tex_update)
     int target_dirty;     // drawn into, and may not have reached memory yet (see settle_target)
@@ -691,12 +692,12 @@ uint32_t gfx_mesh_create(const RwVertex* v, uint32_t nverts, const uint32_t* idx
     m->verts = (RwVertex*)gpu_alloc_ex(nverts * sizeof(RwVertex), GX2_VERTEX_BUFFER_ALIGNMENT, 1);
     m->idx = (uint32_t*)gpu_alloc_ex(nidx * 4, GX2_INDEX_BUFFER_ALIGNMENT, 1);
     if (!m->verts || !m->idx) { // (both or neither: a mesh drawn with no index buffer read address 0)
+        // 0 tells the game side it got none: it keeps the shape and asks again later (ruffle/wiiu/src/retry.rs).
+        // Until then the shape wasn't drawn for the rest of the game, even once memory was freed.
         defer_free(m->verts);
         defer_free(m->idx);
-        m->verts = NULL;
-        m->idx = NULL;
-        m->nidx = 0;
-        return id;
+        memset(m, 0, sizeof(Mesh));
+        return 0;
     }
     memcpy(m->verts, v, nverts * sizeof(RwVertex));
     memcpy(m->idx, idx, nidx * 4);
@@ -728,6 +729,7 @@ static void write_pixels(Tex* t, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     for (uint32_t row = 0; row < h; row++)
         memcpy(img + (size_t)(y + row) * pitch + x * 4, rgba + (size_t)row * stride, (size_t)w * 4);
     pixels_written(t, y, h);
+    t->blank = 0;
 }
 
 uint32_t gfx_tex_create(uint32_t w, uint32_t h, const uint8_t* rgba, uint32_t stride) {
@@ -747,7 +749,10 @@ uint32_t gfx_tex_create(uint32_t w, uint32_t h, const uint8_t* rgba, uint32_t st
     if (w > 8192) w = 8192;
     if (h > 8192) h = 8192;
     set_tex_surface(t, w ? w : 1, h ? h : 1, rgba == NULL || w == 0 || h == 0);
-    if (rgba) write_pixels(t, 0, 0, w, h, rgba, stride);
+    if (rgba) {
+        t->blank = 1; // (until the pixels are in)
+        write_pixels(t, 0, 0, w, h, rgba, stride);
+    }
     return id;
 }
 
@@ -846,13 +851,25 @@ uint8_t* gfx_tex_update_begin(uint32_t id, uint32_t x, uint32_t y, uint32_t* pit
 
 // A picture just made by gfx_tex_create: the GPU hasn't used it yet, so no waiting. NULL if it got no memory.
 uint8_t* gfx_tex_new_pixels(uint32_t id, uint32_t* pitch) {
-    if (id >= g_ntexs || !g_texs[id].used || !g_texs[id].tex.surface.image || g_gpu_lost) return NULL;
+    if (id >= g_ntexs || !g_texs[id].used) return NULL;
+    g_texs[id].blank = 1; // (until gfx_tex_update_end)
+    if (!g_texs[id].tex.surface.image || g_gpu_lost) return NULL;
     *pitch = g_texs[id].tex.surface.pitch * 4;
     return (uint8_t*)g_texs[id].tex.surface.image;
 }
 
 void gfx_tex_update_end(uint32_t id, uint32_t y, uint32_t h) {
     pixels_written(&g_texs[id], y, h);
+    g_texs[id].blank = 0;
+}
+
+// 1 while a picture's pixels were lost for want of GPU memory (none when it was made, or memory given back
+// later but empty), so the game side should upload them again. Asks for the memory again first (tex_ok).
+uint32_t gfx_tex_blank(uint32_t id) {
+    if (id >= g_ntexs || !g_texs[id].used) return 0;
+    Tex* t = &g_texs[id];
+    if (t->blank && !t->tex.surface.image) tex_ok(t);
+    return (uint32_t)t->blank;
 }
 
 void gfx_tex_free(uint32_t id) {

@@ -2,6 +2,7 @@
 //! (GX2 on Wii U, OpenGL on the PC test host) as one command list per frame or offscreen draw.
 
 use crate::filters;
+use crate::retry::{self, MeshSlot};
 use crate::host::{self, op, prim};
 use ruffle_render::filters::Filter;
 use ruffle_render::backend::{
@@ -45,6 +46,7 @@ impl Texture {
 
 impl Drop for Texture {
     fn drop(&mut self) {
+        retry::picture_forget(self.id);
         unsafe { host::host_tex_free(self.id) }
     }
 }
@@ -57,7 +59,7 @@ pub(crate) fn as_texture(handle: &BitmapHandle) -> &Texture {
 
 #[derive(Debug)]
 struct MeshPart {
-    id: u32,
+    id: MeshSlot,
     num_indices: u32,
     num_mask_indices: u32,
     kind: PartKind,
@@ -84,14 +86,6 @@ enum PartKind {
 #[derive(Debug)]
 struct Mesh {
     parts: Vec<MeshPart>,
-}
-
-impl Drop for Mesh {
-    fn drop(&mut self) {
-        for part in &self.parts {
-            unsafe { host::host_mesh_free(part.id) }
-        }
-    }
 }
 
 impl ShapeHandleImpl for Mesh {}
@@ -526,14 +520,7 @@ impl HostRenderer {
             for v in &draw.vertices {
                 words.extend([v.x.to_bits(), v.y.to_bits(), pack_color(v.color)]);
             }
-            let id = unsafe {
-                host::host_mesh_create(
-                    words.as_ptr(),
-                    draw.vertices.len() as u32,
-                    draw.indices.as_ptr(),
-                    draw.indices.len() as u32,
-                )
-            };
+            let id = MeshSlot::create(&words, &draw.indices);
             let kind = match draw.draw_type {
                 TessDrawType::Color => PartKind::Color,
                 TessDrawType::Bitmap(bitmap) => PartKind::Bitmap {
@@ -717,6 +704,7 @@ impl RenderBackend for HostRenderer {
         commands: CommandList,
         cache_entries: Vec<BitmapCacheEntry>,
     ) {
+        retry::next_frame();
         // cacheAsBitmap: draw each cached object into its texture first, then run its filters on the CPU
         // (the texture already has room for what the filters spread out).
         for entry in cache_entries {
@@ -790,6 +778,7 @@ impl RenderBackend for HostRenderer {
     fn register_bitmap(&mut self, bitmap: Bitmap<'_>) -> Result<BitmapHandle, Error> {
         let (bitmap, w, h) = self.upload(bitmap);
         let id = unsafe { host::host_tex_create(w, h, bitmap.data().as_ptr(), w * 4) };
+        retry::picture_uploaded(id, bitmap.data(), w, h);
         Ok(BitmapHandle(Arc::new(Texture {
             id,
             width: w,
@@ -804,6 +793,7 @@ impl RenderBackend for HostRenderer {
         region: PixelRegion,
     ) -> Result<(), Error> {
         let texture = as_texture(handle);
+        retry::picture_forget(texture.id); // (the kept pixels are out of date now)
         let (bitmap, w, _) = self.upload(bitmap);
         let mut region = region;
         region.clamp(texture.width.min(w), texture.height.min(bitmap.height()));
@@ -916,6 +906,7 @@ impl CommandHandler for HostRenderer {
         let texture = as_texture(&bitmap);
         let (tw, th) = (texture.width as f32, texture.height as f32);
         let id = texture.id;
+        retry::picture_drawn(id);
         let mut matrix = transform.matrix;
         pixel_snapping.apply(&mut matrix);
         matrix *= Matrix::scale(region.width() as f32, region.height() as f32);
@@ -973,6 +964,11 @@ impl CommandHandler for HostRenderer {
             if count == 0 {
                 continue;
             }
+            // (0: no GPU memory for it yet; tried again a few a frame, see retry.rs)
+            let id = part.id.get();
+            if id == 0 {
+                continue;
+            }
             // Payload first, so a bitmap without a handle is skipped before anything is emitted.
             let payload: Vec<u32> = match &part.kind {
                 PartKind::Color => vec![0],
@@ -983,9 +979,11 @@ impl CommandHandler for HostRenderer {
                     repeating,
                 } => {
                     let Some(handle) = handle else { continue };
+                    let tex_id = as_texture(handle).id;
+                    retry::picture_drawn(tex_id);
                     let mut p = vec![
                         1,
-                        as_texture(handle).id,
+                        tex_id,
                         *smoothed as u32 | (*repeating as u32) << 1,
                     ];
                     p.extend(uv.map(f32::to_bits));
@@ -1003,7 +1001,7 @@ impl CommandHandler for HostRenderer {
                     p
                 }
             };
-            self.push_draw(part.id, count, prim::TRIANGLES, &transform.matrix, mult, add);
+            self.push_draw(id, count, prim::TRIANGLES, &transform.matrix, mult, add);
             self.cmds.extend(payload);
         }
     }

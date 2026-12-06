@@ -40,6 +40,7 @@ void perlin_rows(const PerlinJob* job, uint32_t y0, uint32_t y1);
 void perlin_job_free(PerlinJob* job);
 void gfx_tex_mip(uint32_t id, uint32_t level, uint32_t w, uint32_t h, const uint8_t* rgba, uint32_t stride);
 void gfx_tex_free(uint32_t id);
+uint32_t gfx_tex_blank(uint32_t id); // pixels lost for want of GPU memory: upload them again
 void gfx_tex_read(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t* out);
 // Runs a command list into the screen (target 0) or a texture.
 void gfx_frame(uint32_t target, const uint32_t* cmds, uint32_t n);

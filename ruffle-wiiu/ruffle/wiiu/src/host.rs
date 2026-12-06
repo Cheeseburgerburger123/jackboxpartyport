@@ -14,6 +14,9 @@ unsafe extern "C" {
     /// A smaller version of a Stage3D texture, for mipmapping (level 1 is half the size, and so on).
     pub fn host_tex_mip(id: u32, level: u32, w: u32, h: u32, rgba: *const u8, stride: u32);
     pub fn host_tex_free(id: u32);
+    /// 1 while texture `id` has no memory, or got it back after its pixels were lost (they must be uploaded again).
+    /// Asks the host for the memory again first.
+    pub fn host_tex_blank(id: u32) -> u32;
     /// Reads `w`x`h` premultiplied RGBA8 from texture `id` at (x, y) into `out` (stride w*4).
     pub fn host_tex_read(id: u32, x: u32, y: u32, w: u32, h: u32, out: *mut u8);
     /// Runs a filter on the GPU (see filters::gpu_params): texels (sx, sy, sw, sh) of `src` into `dst` at

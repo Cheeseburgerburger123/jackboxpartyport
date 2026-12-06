@@ -9,6 +9,7 @@ mod navigator;
 mod net;
 mod pixel_bender;
 mod render;
+mod retry;
 mod site;
 mod storage;
 mod ui;
