@@ -142,7 +142,17 @@ void w2c_rw_host_mesh_free(struct w2c_rw* rw, u32 id) { (void)rw; gfx_mesh_free(
 
 static uint8_t* pixels_out(u32 addr, u32 w, u32 h, u32 stride) {
     uint8_t* p = (uint8_t*)malloc((size_t)w * h * 4 + 1);
-    if (!p) return NULL; // out of memory
+    if (!p) { // out of memory: the picture stays empty
+        static uint32_t failed;
+        failed++;
+        if (failed <= 5 || failed % 100 == 0) {
+            char m[160];
+            snprintf(m, sizeof(m), "C heap full: a %ux%u picture (%u KB) couldn't be passed on (%u so far)", (unsigned)w,
+                     (unsigned)h, (unsigned)((size_t)w * h * 4 / 1024), (unsigned)failed);
+            plat_log(1, m);
+        }
+        return NULL;
+    }
     for (u32 y = 0; y < h; y++) copy_out(p + (size_t)y * w * 4, addr + y * stride, w * 4);
     return p;
 }
@@ -470,25 +480,31 @@ u32 w2c_rw_host_sock_state(struct w2c_rw* rw, u32 id) {
     return (u32)plat_sock_state(id);
 }
 
+// Socket data passes through this fixed buffer, not a malloc per call: late in a game the C heap is nearly full, a
+// 64 KB malloc failed every time, and the game silently stopped receiving anything (Quiplash 3's final vote).
+// (Only the game's thread calls these.)
+#define SOCK_BOUNCE 16384
+static uint8_t g_sock_bounce[SOCK_BOUNCE];
+
 u32 w2c_rw_host_sock_send(struct w2c_rw* rw, u32 id, u32 data, u32 len) {
     (void)rw;
     if (!len || !in_bounds(data, len)) return 0;
-    uint8_t* p = (uint8_t*)malloc(len);
-    if (!p) return 0;
-    copy_out(p, data, len);
-    u32 n = plat_sock_send(id, p, len);
-    free(p);
-    return n;
+    u32 done = 0;
+    while (done < len) {
+        u32 k = len - done < SOCK_BOUNCE ? len - done : SOCK_BOUNCE;
+        copy_out(g_sock_bounce, data + done, k);
+        if (plat_sock_send(id, g_sock_bounce, k) != k) break;
+        done += k;
+    }
+    return done;
 }
 
 u32 w2c_rw_host_sock_recv(struct w2c_rw* rw, u32 id, u32 buf, u32 cap) {
     (void)rw;
     if (!cap || !in_bounds(buf, cap)) return 0;
-    uint8_t* p = (uint8_t*)malloc(cap);
-    if (!p) return 0;
-    u32 n = plat_sock_recv(id, p, cap);
-    if (n) copy_in(buf, p, n);
-    free(p);
+    if (cap > SOCK_BOUNCE) cap = SOCK_BOUNCE; // (the caller asks again until it gets 0)
+    u32 n = plat_sock_recv(id, g_sock_bounce, cap);
+    if (n) copy_in(buf, g_sock_bounce, n);
     return n;
 }
 
