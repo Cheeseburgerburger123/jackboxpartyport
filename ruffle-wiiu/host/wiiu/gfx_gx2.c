@@ -625,13 +625,16 @@ void gfx_mesh_free(uint32_t id) {
 
 // Only the rows written leave the CPU cache: Moto X3M updates 1.3 MB of pictures a frame.
 static void pixels_written(Tex* t, uint32_t y, uint32_t h) {
+    if (!t->tex.surface.image || g_gpu_lost) return;
     uint32_t pitch = t->tex.surface.pitch * 4;
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, (uint8_t*)t->tex.surface.image + (size_t)y * pitch, (size_t)h * pitch);
 }
 
 static void write_pixels(Tex* t, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t* rgba, uint32_t stride) {
     uint8_t* img = (uint8_t*)t->tex.surface.image;
-    if (!img) return;
+    // (Not once the system has taken the GPU away: leaving a game with HOME > Close Software redrew the keyboard
+    // tab here, and telling the GPU about it crashed on the way out.)
+    if (!img || g_gpu_lost) return;
     uint32_t pitch = t->tex.surface.pitch * 4;
     for (uint32_t row = 0; row < h; row++)
         memcpy(img + (size_t)(y + row) * pitch + x * 4, rgba + (size_t)row * stride, (size_t)w * 4);
@@ -2072,6 +2075,7 @@ static int g_panel_on[2];
 static float g_panel_xy[2][2];
 
 void gfx_gx2_set_panel(int slot, const uint8_t* rgba, uint32_t w, uint32_t h, uint32_t stride, float x, float y) {
+    if (g_gpu_lost) return;
     Tex* t = &g_panel[slot];
     g_heap_next = 1;
     if (!t->tex.surface.image) set_tex_surface(t, w, h, 0);

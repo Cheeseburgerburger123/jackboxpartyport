@@ -1324,7 +1324,9 @@ impl<'gc> NetStream<'gc> {
                     [("code", "NetStream.Buffer.Empty"), ("level", "status")],
                 );
 
-                if is_end_of_video {
+                // Jackbox loops its backgrounds with seek(0) from the Play.Stop handler: in Flash that
+                // plays on from the start, but pausing here left the video stopped on its first frame.
+                if is_end_of_video && source.queued_seek_time.get().is_none() {
                     self.pause(context, false);
                 }
             }

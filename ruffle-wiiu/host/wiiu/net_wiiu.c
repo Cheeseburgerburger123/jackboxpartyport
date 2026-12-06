@@ -276,6 +276,7 @@ static int sock_main(int argc, const char** argv) {
         }
         if (got <= 0) {
             if (got != 0 && got != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) logf_net(1, "net: %s: connection lost (%d)", s->host, got);
+            else logf_net(2, "net: %s closed the connection", s->host);
             break;
         }
         OSLockMutex(&s->lock);
