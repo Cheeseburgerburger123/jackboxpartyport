@@ -1510,6 +1510,8 @@ pub fn load_sound_avm2<'gc>(
                         }
                     };
                     sound.set_sound(uc, handle);
+                    // (Matched with the "sound: play" lines, to find which music doesn't loop.)
+                    tracing::info!("sound: loaded {url} as {handle:?}");
 
                     let total_len = body.len();
 

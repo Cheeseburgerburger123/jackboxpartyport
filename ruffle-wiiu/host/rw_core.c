@@ -7,6 +7,7 @@
 #include "flashplayer.h"
 #include "wasm-rt-impl.h"
 #include "wasm-rt-exceptions.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -541,7 +542,7 @@ void w2c_rw_host_log(struct w2c_rw* rw, u32 level, u32 msg, u32 len) {
 
 enum {
     WASI_ESUCCESS = 0, WASI_EBADF = 8, WASI_EEXIST = 20, WASI_EINVAL = 28, WASI_EIO = 29,
-    WASI_EISDIR = 31, WASI_ENOENT = 44, WASI_ENOSYS = 52, WASI_ENOTDIR = 54
+    WASI_EISDIR = 31, WASI_ENOENT = 44, WASI_ENOMEM = 48, WASI_ENOSYS = 52, WASI_ENOTDIR = 54
 };
 enum { FT_DIRECTORY = 3, FT_REGULAR = 4 };
 enum { O_CREAT_ = 1, O_DIRECTORY_ = 2, O_EXCL_ = 4, O_TRUNC_ = 8 };
@@ -653,6 +654,58 @@ static void fix_case(char* path, size_t n, const char* base) {
     snprintf(path, n, "%s", fixed);
 }
 
+// Opening a file takes a little of the heap (on the console, a path buffer for each look-up, and the FILE). With the
+// heap full, that failed, and the game was told "no such file" for files that were there (Quiplash 3's tiebreak, which
+// then waited forever). A little is kept back for it: used once when an open runs out, and taken again later.
+#define OPEN_RESERVE (512u * 1024)
+static void* g_open_reserve;
+static uint32_t g_open_reserve_used;
+
+static void open_reserve_take(void) {
+    if (!g_open_reserve) g_open_reserve = malloc(OPEN_RESERVE);
+}
+
+// 1 if the reserve was there and is now given back to the heap, so the caller can try once more.
+static int open_reserve_spend(const char* path) {
+    if (!g_open_reserve) return 0;
+    free(g_open_reserve);
+    g_open_reserve = NULL;
+    g_open_reserve_used++;
+    if (g_open_reserve_used <= 20 || g_open_reserve_used % 100 == 0) {
+        char m[700];
+        snprintf(m, sizeof(m), "heap full: opening %s needed the memory kept for it (%u times so far)", path,
+                 (unsigned)g_open_reserve_used);
+        plat_log(1, m);
+    }
+    return 1;
+}
+
+static int stat_kept(const char* p, struct stat* st) {
+    if (stat(p, st) == 0) return 0;
+    if (errno != ENOMEM || !open_reserve_spend(p)) return -1;
+    return stat(p, st);
+}
+
+static FILE* fopen_kept(const char* p, const char* mode) {
+    FILE* f = fopen(p, mode);
+    if (!f && errno == ENOMEM && open_reserve_spend(p)) f = fopen(p, mode);
+    return f;
+}
+
+// What the game is told when a file can't be opened, and a log line unless it simply isn't there.
+static u32 open_failed(const char* p) {
+    int err = errno;
+    if (err == ENOENT || err == ENOTDIR) return WASI_ENOENT;
+    static uint32_t logged;
+    if (logged < 30) {
+        logged++;
+        char m[700];
+        snprintf(m, sizeof(m), "file: couldn't open %s (%s)", p, err == ENOMEM ? "the heap is full" : strerror(err));
+        plat_log(0, m);
+    }
+    return err == ENOMEM ? WASI_ENOMEM : WASI_EIO;
+}
+
 u32 w2c_wasi__snapshot__preview1_path_open(struct w2c_wasi__snapshot__preview1* w, u32 dirfd, u32 dirflags,
                                            u32 path, u32 path_len, u32 oflags, u64 rights, u64 rights_inh,
                                            u32 fdflags, u32 fd_out) {
@@ -677,10 +730,12 @@ u32 w2c_wasi__snapshot__preview1_path_open(struct w2c_wasi__snapshot__preview1* 
     else snprintf(fd->path, sizeof(fd->path), "%s/%s", dir->path, rel);
     size_t plen = strlen(fd->path);
     while (plen > 1 && (fd->path[plen - 1] == '/' || fd->path[plen - 1] == '.')) fd->path[--plen] = 0;
+    open_reserve_take();
     fix_case(fd->path, sizeof(fd->path), dir->path);
 
     struct stat st;
-    int exists = stat(fd->path, &st) == 0;
+    int exists = stat_kept(fd->path, &st) == 0;
+    if (!exists && errno == ENOMEM) return open_failed(fd->path);
     if (exists && S_ISDIR(st.st_mode)) {
         fd->is_dir = 1;
     } else if (oflags & O_DIRECTORY_) {
@@ -691,8 +746,8 @@ u32 w2c_wasi__snapshot__preview1_path_open(struct w2c_wasi__snapshot__preview1* 
         const char* mode = "rb";
         if (write) mode = (!exists || (oflags & O_TRUNC_)) ? ((oflags & O_CREAT_) || exists ? "wb" : NULL) : "r+b";
         if (!mode) return WASI_ENOENT;
-        fd->f = fopen(fd->path, mode);
-        if (!fd->f) return WASI_ENOENT;
+        fd->f = fopen_kept(fd->path, mode);
+        if (!fd->f) return open_failed(fd->path);
     }
     fd->used = 1;
     wr32(fd_out, slot);

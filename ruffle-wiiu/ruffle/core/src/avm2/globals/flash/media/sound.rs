@@ -149,6 +149,12 @@ pub fn play<'gc>(
         let position = args.get_f64(0);
         let num_loops = args.get_i32(1);
         let sound_transform = args.try_get_object(2);
+        tracing::info!(
+            "sound: play {:?} from {} ms, {} loops",
+            sound_object.sound_handle(),
+            position,
+            num_loops
+        );
 
         let in_sample = if position > 0.0 {
             Some((position / 1000.0 * 44100.0) as u32)

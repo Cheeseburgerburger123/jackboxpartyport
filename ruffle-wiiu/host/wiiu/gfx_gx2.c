@@ -321,8 +321,31 @@ static void release_pending_now(void) {
     g_npending = 0;
 }
 
+// The heap (malloc) is also what opening a file, the network, sound and video need, a little at a time: in Quiplash 3's
+// final round small GPU blocks had taken the last of it, and opening a file then failed, which the game was told
+// as "no such file" (its tiebreak animation, and it waited for it forever). So while the heap has less than this
+// free in one piece, small GPU blocks come from the shared block instead, and never from the heap.
+#define HEAP_KEEP_FREE (16u << 20)
+static int g_heap_tight;
+
+static void check_heap_room(void) {
+    if (g_frame_no % 30) return; // (twice a second at 60 fps)
+    void* p = malloc(HEAP_KEEP_FREE);
+    int tight = p == NULL;
+    free(p);
+    if (tight != g_heap_tight) {
+        static uint32_t logged;
+        if (logged < 20) {
+            logged++;
+            plat_log(tight ? 1 : 2, tight ? "heap: less than 16 MB free, new small GPU blocks now come from the shared block"
+                                          : "heap: 16 MB free again, small GPU blocks may use it again");
+        }
+    }
+    g_heap_tight = tight;
+}
+
 static int g_heap_next;
-static int g_gpu_short;               // an allocation failed: the game should let go of what it no longer uses
+static int g_gpu_short;             // an allocation failed: the game should let go of what it no longer uses
 static uint32_t g_alloc_failed_frame; // (frame number + 1) when one last failed: no more retries that frame
 
 int gfx_gpu_short_take(void) {
@@ -335,16 +358,19 @@ static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
     if (!size) size = 4;
     // Things that stay for the whole session stay out of the shared block: one left high up in it stopped a game's
     // memory growing past there (252 MB of it was held by leftovers, and Epic Battle Fantasy 5 ran out).
-    int pool_first = !g_heap_next && (size >= POOL_FROM || g_small_heap_bytes >= SMALL_HEAP_MAX);
+    // (g_heap_tight: the heap is kept for files and the network, see check_heap_room. Not for the menu's own
+    // pictures, g_heap_next, which are made before a game and stay.)
+    int no_heap = g_heap_tight && !g_heap_next;
+    int pool_first = !g_heap_next && (size >= POOL_FROM || g_small_heap_bytes >= SMALL_HEAP_MAX || no_heap);
     void* p = pool_first ? pool_alloc(size, align) : raw_gpu_alloc(size, align, tail);
-    if (!p) p = pool_first ? raw_gpu_alloc(size, align, tail) : pool_alloc(size, align);
+    if (!p && !no_heap) p = pool_first ? raw_gpu_alloc(size, align, tail) : pool_alloc(size, align);
     if (!p && !g_gpu_lost && g_alloc_failed_frame != g_frame_no + 1) {
         // Out of memory: what's only waiting for the GPU may be enough. Then try once more. Only once a frame: after
         // a failure the wait freed nothing more, and waiting for every picture and shape asked for afterwards brought
         // Quiplash 3's final round down to 10-20 fps.
         release_pending_now();
         p = pool_alloc(size, align);
-        if (!p) p = raw_gpu_alloc(size, align, tail);
+        if (!p && !no_heap) p = raw_gpu_alloc(size, align, tail);
     }
     if (p && !in_pool(p)) g_small_heap_bytes += size;
     if (!p) {
@@ -2225,6 +2251,7 @@ void gfx_gx2_present(void) {
     g_npending = 0;
     g_prev_ts = ts;
     g_frame_no++;
+    check_heap_room();
     g_prev_epoch = g_epoch;
     g_epoch++;
     g_c3d_drew = 0;
