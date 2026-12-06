@@ -94,6 +94,123 @@ impl Drop for Sock {
     }
 }
 
+// ---------------------------------------------------------------- WebSocket log
+
+/// Reads the WebSocket traffic of a game's socket (Jackbox speaks WebSocket over it in ActionScript) and logs
+/// each message, shortened, so a game that waits forever shows what it sent last and what came back.
+struct WsTap {
+    dir: &'static str,
+    upgraded: bool,
+    off: bool,
+    pending: Vec<u8>,
+}
+
+const WS_LOG_CHARS: usize = 300;
+const WS_MAX_FRAME: u64 = 8 * 1024 * 1024;
+
+impl WsTap {
+    fn new(dir: &'static str) -> Self {
+        WsTap { dir, upgraded: false, off: false, pending: Vec::new() }
+    }
+
+    fn feed(&mut self, data: &[u8]) {
+        if self.off {
+            return;
+        }
+        self.pending.extend_from_slice(data);
+        if !self.upgraded {
+            let Some(end) = self.pending.windows(4).position(|w| w == b"\r\n\r\n") else {
+                if self.pending.len() > 16384 {
+                    self.off = true;
+                    self.pending = Vec::new();
+                }
+                return;
+            };
+            let head = String::from_utf8_lossy(&self.pending[..end]);
+            let first = head.lines().next().unwrap_or("").to_string();
+            host::log(2, &format!("ws {} {first}", self.dir));
+            self.pending.drain(..end + 4);
+            self.upgraded = true;
+        }
+        while let Some(used) = self.frame() {
+            self.pending.drain(..used);
+        }
+    }
+
+    /// Logs the first whole frame in `pending` and returns its length, or None if it isn't all here yet.
+    fn frame(&mut self) -> Option<usize> {
+        let p = &self.pending;
+        if p.len() < 2 {
+            return None;
+        }
+        let (fin, rsv1, opcode) = (p[0] & 0x80 != 0, p[0] & 0x40 != 0, p[0] & 0x0f);
+        let masked = p[1] & 0x80 != 0;
+        let mut at = 2usize;
+        let mut len = (p[1] & 0x7f) as u64;
+        if len == 126 {
+            if p.len() < 4 {
+                return None;
+            }
+            len = u16::from_be_bytes([p[2], p[3]]) as u64;
+            at = 4;
+        } else if len == 127 {
+            if p.len() < 10 {
+                return None;
+            }
+            len = u64::from_be_bytes(p[2..10].try_into().unwrap());
+            at = 10;
+        }
+        if len > WS_MAX_FRAME {
+            host::log(1, &format!("ws {} frame of {len} bytes: no longer logging this direction", self.dir));
+            self.off = true;
+            self.pending = Vec::new();
+            return None;
+        }
+        let key = if masked {
+            if p.len() < at + 4 {
+                return None;
+            }
+            at += 4;
+            Some([p[at - 4], p[at - 3], p[at - 2], p[at - 1]])
+        } else {
+            None
+        };
+        let total = at + len as usize;
+        if p.len() < total {
+            return None;
+        }
+        let shown = (len as usize).min(WS_LOG_CHARS * 4);
+        let mut body: Vec<u8> = p[at..at + shown].to_vec();
+        if let Some(k) = key {
+            for (i, b) in body.iter_mut().enumerate() {
+                *b ^= k[i & 3];
+            }
+        }
+        let what = match opcode {
+            0 | 1 if rsv1 => "compressed".to_string(),
+            0 | 1 => {
+                let text = String::from_utf8_lossy(&body);
+                let mut s: String = text.chars().take(WS_LOG_CHARS).collect();
+                if text.chars().count() > WS_LOG_CHARS || shown < len as usize {
+                    s.push_str(" …");
+                }
+                s
+            }
+            2 => "binary".to_string(),
+            8 => {
+                let code = if body.len() >= 2 { u16::from_be_bytes([body[0], body[1]]) } else { 0 };
+                format!("close {code} {}", String::from_utf8_lossy(body.get(2..).unwrap_or(&[])))
+            }
+            9 => "ping".to_string(),
+            10 => "pong".to_string(),
+            o => format!("opcode {o}"),
+        };
+        let part = if !fin || opcode == 0 { " (part)" } else { "" };
+        host::log(2, &format!("ws {} {len} B{part}: {what}", self.dir));
+        Some(total)
+    }
+}
+
 // ---------------------------------------------------------------- Flash sockets
 
 /// Runs a game's Socket/SecureSocket (port 443 gets TLS: that's how Jackbox's SecureSocket is used).
@@ -116,11 +233,14 @@ pub async fn run_socket(
     }
     let _ = sender.try_send(SocketAction::Connect(handle, ConnectionState::Connected));
     let mut buf = vec![0u8; 64 * 1024];
+    let (mut tap_out, mut tap_in) = (WsTap::new("out"), WsTap::new("in"));
     loop {
         loop {
             match receiver.try_recv() {
                 Ok(data) => {
+                    tap_out.feed(&data);
                     if !sock.send(&data) {
+                        host::log(1, &format!("net: sending {} bytes to {host} failed", data.len()));
                         let _ = sender.try_send(SocketAction::Close(handle));
                         return Ok(());
                     }
@@ -136,9 +256,11 @@ pub async fn run_socket(
             if n == 0 {
                 break;
             }
+            tap_in.feed(&buf[..n]);
             let _ = sender.try_send(SocketAction::Data(handle, buf[..n].to_vec()));
         }
         if state != OPEN {
+            host::log(2, &format!("net: socket to {host}:{port} ended (state {state})"));
             let _ = sender.try_send(SocketAction::Close(handle));
             return Ok(());
         }
