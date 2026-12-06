@@ -50,6 +50,13 @@ jobs:
         shell: pwsh
         run: ./ruffle-wiiu/tools/ci-buildtools.ps1
 
+      # The log's first line names the build, so a log always says which version wrote it.
+      - name: Record which build this is
+        shell: pwsh
+        run: |
+          $id = "${{ github.sha }}".Substring(0, 7) + " run #${{ github.run_number }}"
+          Set-Content -Encoding ascii -Path ruffle-wiiu/host/wiiu/build_id.h -Value "#define BUILD_ID `"$id`""
+
       - name: Build
         shell: pwsh
         run: ./ruffle-wiiu/tools/build-wiiu.ps1 -Configure

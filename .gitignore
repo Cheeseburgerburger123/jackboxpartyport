@@ -11,3 +11,4 @@ ruffle-wiiu/ruffle/tests/tests/swfs/
 *.elf
 *.rpx
 *.wuhb
+ruffle-wiiu/host/wiiu/build_id.h

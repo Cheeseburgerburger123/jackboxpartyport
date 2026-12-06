@@ -39,6 +39,12 @@ void rw_call_on_stack(void (*fn)(void), void* stack_top); // stack_switch.S
 #include <vpad/input.h>
 #include <whb/gfx.h>
 #include <whb/proc.h>
+#if __has_include("build_id.h") // (written by the CI workflow: which commit and run this is)
+#include "build_id.h"
+#endif
+#ifndef BUILD_ID
+#define BUILD_ID "local"
+#endif
 
 #define SD "fs:/vol/external01"
 #define APP_DIR SD "/wiiu/apps/flashplayeremu"
@@ -2191,7 +2197,7 @@ static void app_main(void) {
     mkdir(APP_DIR, 0777);
     log_open();
     g_start_ticks = OSGetSystemTime();
-    logf_("Flashplayer Emu starting");
+    logf_("Flashplayer Emu starting (build %s)", BUILD_ID);
     start_diagnostics();
     WHBGfxInit();
     VPADInit();
