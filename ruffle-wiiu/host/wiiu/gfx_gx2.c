@@ -31,6 +31,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define STB_DXT_STATIC
+#define STB_DXT_IMPLEMENTATION
+#include "stb_dxt.h" // (public domain, see the end of the file)
+
 extern const uint8_t flashplayer_gsh[];
 extern const uint8_t filter_gsh[];
 
@@ -53,6 +57,12 @@ typedef struct {
     int target_dirty;     // drawn into, and may not have reached memory yet (see settle_target)
     uint32_t mips_loaded; // bit n: mip level n + 1 has been uploaded (see gfx_tex_mip)
     uint32_t retry_frame, db_retry_frame; // memory asked for again only once a frame (see tex_ok)
+    int packed;             // stored compressed (BC3), a quarter of the memory (see pack_step)
+    uint32_t saved;         // bytes that saved
+    uint32_t serial;        // which picture this slot holds (slots are reused)
+    uint32_t changes;       // bumped by every write or draw into it
+    uint32_t changed_frame; // when it last changed
+    uint32_t unpacks;       // how often it had to be unpacked again: after 2, it stays as it is
 } Tex;
 
 static Mesh* g_meshes;
@@ -137,6 +147,7 @@ static void gpu_wait_last_frame(void) {
 // GPU memory in use (pictures, shapes, buffers), for the log and the memory limit: block sizes are kept
 // in an open-addressing table by address (the heap's own size query gave nonsense).
 static uint64_t g_gpu_bytes;
+static uint64_t g_packed_saved; // GPU memory saved by storing pictures compressed (see pack_step)
 static uint32_t g_gpu_blocks;
 static uintptr_t* g_blk_ptr;
 static uint32_t* g_blk_size;
@@ -349,6 +360,7 @@ static void check_heap_room(void) {
 static int g_heap_next;
 static int g_gpu_short;             // an allocation failed: the game should let go of what it no longer uses
 static uint32_t g_alloc_failed_frame; // (frame number + 1) when one last failed: no more retries that frame
+static int g_alloc_quiet;             // a failure is fine (compressing a picture): no waiting, no log, no collection
 
 int gfx_gpu_short_take(void) {
     int short_ = g_gpu_short;
@@ -366,7 +378,7 @@ static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
     int pool_first = !g_heap_next && (size >= POOL_FROM || g_small_heap_bytes >= SMALL_HEAP_MAX || no_heap);
     void* p = pool_first ? pool_alloc(size, align) : raw_gpu_alloc(size, align, tail);
     if (!p && !no_heap) p = pool_first ? raw_gpu_alloc(size, align, tail) : pool_alloc(size, align);
-    if (!p && !g_gpu_lost && g_alloc_failed_frame != g_frame_no + 1) {
+    if (!p && !g_gpu_lost && !g_alloc_quiet && g_alloc_failed_frame != g_frame_no + 1) {
         // Out of memory: what's only waiting for the GPU may be enough. Then try once more. Only once a frame: after
         // a failure the wait freed nothing more, and waiting for every picture and shape asked for afterwards brought
         // Quiplash 3's final round down to 10-20 fps.
@@ -375,6 +387,7 @@ static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
         if (!p && !no_heap) p = raw_gpu_alloc(size, align, tail);
     }
     if (p && !in_pool(p)) g_small_heap_bytes += size;
+    if (!p && g_alloc_quiet) return NULL;
     if (!p) {
         g_gpu_short = 1;
         g_alloc_failed_frame = g_frame_no + 1;
@@ -386,7 +399,7 @@ static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
             // Where it went: pictures drawn into (colour + depth/stencil), plain pictures (with their mip levels, and the
             // largest few) and everything else (shapes, video, ...).
             uint64_t tgt_bytes = 0, tgt_db = 0, pic_bytes = 0;
-            uint32_t ntgt = 0, npic = 0;
+            uint32_t ntgt = 0, npic = 0, npacked = 0;
             uint32_t big_w[5] = { 0 }, big_h[5] = { 0 }, big_kb[5] = { 0 };
             for (uint32_t i = 1; i < g_ntexs; i++) {
                 Tex* t = &g_texs[i];
@@ -399,6 +412,7 @@ static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
                     continue;
                 }
                 npic++;
+                if (t->packed) npacked++;
                 pic_bytes += b;
                 uint32_t kb = b >> 10;
                 for (int k = 0; k < 5; k++) {
@@ -415,13 +429,13 @@ static void* gpu_alloc_ex(uint32_t size, uint32_t align, int tail) {
                 }
             }
             uint64_t tex_bytes = tgt_bytes + tgt_db + pic_bytes;
-            char m[384];
+            char m[512];
             snprintf(m, sizeof(m),
                      "out of GPU memory (%u MB in %u blocks in use, %u KB asked): drawn-into pictures %u MB + depth %u MB in %u, "
-                     "plain pictures %u MB in %u (largest %ux%u %ux%u %ux%u %ux%u %ux%u), the rest %u MB",
+                     "plain pictures %u MB in %u (%u compressed, saving %u MB; largest %ux%u %ux%u %ux%u %ux%u %ux%u), the rest %u MB",
                      (unsigned)(g_gpu_bytes >> 20), (unsigned)g_gpu_blocks, (unsigned)(size >> 10),
                      (unsigned)(tgt_bytes >> 20), (unsigned)(tgt_db >> 20), (unsigned)ntgt,
-                     (unsigned)(pic_bytes >> 20), (unsigned)npic,
+                     (unsigned)(pic_bytes >> 20), (unsigned)npic, (unsigned)npacked, (unsigned)(g_packed_saved >> 20),
                      (unsigned)big_w[0], (unsigned)big_h[0], (unsigned)big_w[1], (unsigned)big_h[1],
                      (unsigned)big_w[2], (unsigned)big_h[2], (unsigned)big_w[3], (unsigned)big_h[3],
                      (unsigned)big_w[4], (unsigned)big_h[4],
@@ -463,21 +477,27 @@ static int g_float_next; // the next surface holds 32-bit float RGBA
 
 // `clear` = 0 when the caller writes every pixel next: clearing was a tenth of the console's time in games
 // that make textures all the time (Digger, Angry Birds).
+// A texture's layout and registers, without its memory.
+static void calc_tex(GX2Texture* tex, uint32_t w, uint32_t h, GX2SurfaceFormat format, GX2SurfaceUse use, GX2TileMode tile) {
+    memset(tex, 0, sizeof(*tex));
+    tex->surface.width = w;
+    tex->surface.height = h;
+    tex->surface.depth = 1;
+    tex->surface.mipLevels = 1;
+    tex->surface.format = format;
+    tex->surface.aa = GX2_AA_MODE1X;
+    tex->surface.use = use;
+    tex->surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+    tex->surface.tileMode = tile;
+    tex->viewNumSlices = 1;
+    tex->compMap = GX2_COMP_MAP(GX2_SQ_SEL_R, GX2_SQ_SEL_G, GX2_SQ_SEL_B, GX2_SQ_SEL_A);
+    GX2CalcSurfaceSizeAndAlignment(&tex->surface);
+    GX2InitTextureRegs(tex);
+}
+
 static void set_tex_surface(Tex* t, uint32_t w, uint32_t h, int clear) {
-    memset(&t->tex, 0, sizeof(t->tex));
-    t->tex.surface.width = w;
-    t->tex.surface.height = h;
-    t->tex.surface.depth = 1;
-    t->tex.surface.mipLevels = 1;
-    t->tex.surface.format = g_float_next ? GX2_SURFACE_FORMAT_FLOAT_R32_G32_B32_A32 : GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
-    t->tex.surface.aa = GX2_AA_MODE1X;
-    t->tex.surface.use = GX2_SURFACE_USE_TEXTURE_COLOR_BUFFER_TV;
-    t->tex.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
-    t->tex.surface.tileMode = g_tile_next ? GX2_TILE_MODE_DEFAULT : GX2_TILE_MODE_LINEAR_ALIGNED;
-    t->tex.viewNumSlices = 1;
-    t->tex.compMap = GX2_COMP_MAP(GX2_SQ_SEL_R, GX2_SQ_SEL_G, GX2_SQ_SEL_B, GX2_SQ_SEL_A);
-    GX2CalcSurfaceSizeAndAlignment(&t->tex.surface);
-    GX2InitTextureRegs(&t->tex);
+    calc_tex(&t->tex, w, h, g_float_next ? GX2_SURFACE_FORMAT_FLOAT_R32_G32_B32_A32 : GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8,
+             GX2_SURFACE_USE_TEXTURE_COLOR_BUFFER_TV, g_tile_next ? GX2_TILE_MODE_DEFAULT : GX2_TILE_MODE_LINEAR_ALIGNED);
     t->tex.surface.image = gpu_alloc(t->tex.surface.imageSize, t->tex.surface.alignment);
     if (!t->tex.surface.image) { // (flushing a NULL image crashed the console: DSI at address 0)
         t->retry_frame = g_frame_no + 1; // (asked again from the next frame on, see tex_ok)
@@ -571,6 +591,260 @@ static void make_target(Tex* t) {
     }
 }
 
+// ---------------------------------------------------------------- compressed pictures
+
+// Late in Quiplash 3, plain pictures took ~115 MB of GPU memory and the rest of the game ran short: animations whose
+// shapes or pictures got no memory showed only some of their frames. Pictures that haven't changed for a while are
+// stored as BC3 (DXT5) instead, which the GPU reads as it is at a quarter of the size. A spare core compresses them
+// in the background, one at a time; the main thread swaps the picture over when it's done. One the game then writes
+// into, draws into or adds mip levels to is unpacked again first (reading one back decodes it straight away).
+#define PACK_ABOVE (96ull << 20) // only once GPU memory use passes this: below it, pictures keep every pixel exact
+#define PACK_MIN_PIXELS (64 * 64)
+#define PACK_AFTER_FRAMES 120 // unchanged for this long
+
+typedef struct {
+    volatile int busy; // a picture is with the worker (main thread sets, main thread clears)
+    volatile int done; // the worker has finished it (worker sets)
+    uint32_t id, serial, changes;
+    const uint8_t* src;
+    uint32_t src_pitch, src_size; // bytes between rows; the whole image
+    uint8_t* dst;
+    uint32_t dst_pitch, dst_size; // bytes between rows of 4x4 blocks; the whole image
+    uint32_t w, h;
+    int free_src;   // the picture was freed meanwhile: its memory goes once the worker is done with it
+    GX2Texture tex; // its compressed layout
+} PackJob;
+
+static PackJob g_pack;
+static int g_pack_thread; // 0 not started, 1 running, -1 couldn't start
+static uint32_t g_pack_cursor;
+static uint32_t g_packed_count, g_unpacked_count;
+static OSMessageQueue g_pack_queue;
+static OSMessage g_pack_msgs[4];
+static OSThread g_pack_worker __attribute__((aligned(16)));
+static uint8_t g_pack_stack[32 * 1024] __attribute__((aligned(16)));
+
+static void pack_job_run(PackJob* j) {
+    // (The main core flushed these pixels when it wrote them; this core may still hold old copies of the lines.)
+    DCInvalidateRange((void*)j->src, j->src_size);
+    uint8_t block[64];
+    for (uint32_t by = 0; by < (j->h + 3) / 4; by++) {
+        uint8_t* out = j->dst + (size_t)by * j->dst_pitch;
+        for (uint32_t bx = 0; bx < (j->w + 3) / 4; bx++) {
+            for (uint32_t py = 0; py < 4; py++) {
+                uint32_t y = by * 4 + py;
+                if (y >= j->h) y = j->h - 1; // (edges repeat their last row and column)
+                const uint8_t* row = j->src + (size_t)y * j->src_pitch;
+                for (uint32_t px = 0; px < 4; px++) {
+                    uint32_t x = bx * 4 + px;
+                    if (x >= j->w) x = j->w - 1;
+                    memcpy(block + (py * 4 + px) * 4, row + x * 4, 4);
+                }
+            }
+            stb_compress_dxt_block(out + bx * 16, block, 1, STB_DXT_NORMAL);
+        }
+    }
+    DCFlushRange(j->dst, j->dst_size);
+}
+
+static int pack_worker_main(int argc, const char** argv) {
+    (void)argc;
+    (void)argv;
+    for (;;) {
+        OSMessage m;
+        OSReceiveMessage(&g_pack_queue, &m, OS_MESSAGE_FLAGS_BLOCKING);
+        PackJob* j = (PackJob*)(uintptr_t)m.args[0];
+        pack_job_run(j);
+        __sync_synchronize(); // (the picture before the flag)
+        j->done = 1;
+    }
+    return 0;
+}
+
+static int pack_thread_ok(void) {
+    if (g_pack_thread) return g_pack_thread > 0;
+    g_pack_thread = -1;
+    OSInitMessageQueue(&g_pack_queue, g_pack_msgs, 4);
+    // Core 0 at a low priority: the game runs on core 1 and video on core 2.
+    if (!OSCreateThread(&g_pack_worker, pack_worker_main, 0, NULL, g_pack_stack + sizeof(g_pack_stack),
+                        sizeof(g_pack_stack), 25, OS_THREAD_ATTRIB_AFFINITY_CPU0 | OS_THREAD_ATTRIB_DETACHED))
+        return 0;
+    OSSetThreadName(&g_pack_worker, "picture compressor");
+    OSResumeThread(&g_pack_worker);
+    g_pack_thread = 1;
+    return 1;
+}
+
+// One 4x4 block of BC3 to RGBA (16 pixels, row by row).
+static void bc3_block(const uint8_t* b, uint8_t* px) {
+    uint32_t a[8];
+    a[0] = b[0];
+    a[1] = b[1];
+    if (a[0] > a[1]) {
+        for (int i = 1; i < 7; i++) a[i + 1] = ((7 - i) * a[0] + i * a[1]) / 7;
+    } else {
+        for (int i = 1; i < 5; i++) a[i + 1] = ((5 - i) * a[0] + i * a[1]) / 5;
+        a[6] = 0;
+        a[7] = 255;
+    }
+    uint64_t abits = 0;
+    for (int i = 0; i < 6; i++) abits |= (uint64_t)b[2 + i] << (8 * i);
+    uint32_t c[2] = { (uint32_t)b[8] | (uint32_t)b[9] << 8, (uint32_t)b[10] | (uint32_t)b[11] << 8 };
+    uint32_t col[4][3];
+    for (int k = 0; k < 2; k++) {
+        uint32_t r = c[k] >> 11 & 31, g = c[k] >> 5 & 63, bl = c[k] & 31;
+        col[k][0] = r << 3 | r >> 2;
+        col[k][1] = g << 2 | g >> 4;
+        col[k][2] = bl << 3 | bl >> 2;
+    }
+    for (int ch = 0; ch < 3; ch++) {
+        col[2][ch] = (2 * col[0][ch] + col[1][ch]) / 3;
+        col[3][ch] = (col[0][ch] + 2 * col[1][ch]) / 3;
+    }
+    uint32_t cbits = (uint32_t)b[12] | (uint32_t)b[13] << 8 | (uint32_t)b[14] << 16 | (uint32_t)b[15] << 24;
+    for (int p = 0; p < 16; p++) {
+        uint32_t ci = cbits >> (2 * p) & 3, ai = (uint32_t)(abits >> (3 * p)) & 7;
+        px[p * 4 + 0] = (uint8_t)col[ci][0];
+        px[p * 4 + 1] = (uint8_t)col[ci][1];
+        px[p * 4 + 2] = (uint8_t)col[ci][2];
+        px[p * 4 + 3] = (uint8_t)a[ai];
+    }
+}
+
+// Part of a compressed picture to RGBA rows `out_pitch` bytes apart.
+static void bc3_read(const Tex* t, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t* out, uint32_t out_pitch) {
+    const uint8_t* img = (const uint8_t*)t->tex.surface.image;
+    uint32_t pitch = t->tex.surface.pitch * 16; // (the pitch of a compressed surface counts 4x4 blocks)
+    DCInvalidateRange((void*)img, t->tex.surface.imageSize); // (written by the other core)
+    uint8_t px[64];
+    for (uint32_t by = y / 4; by <= (y + h - 1) / 4 && h && w; by++) {
+        for (uint32_t bx = x / 4; bx <= (x + w - 1) / 4; bx++) {
+            bc3_block(img + (size_t)by * pitch + bx * 16, px);
+            for (uint32_t py = 0; py < 4; py++) {
+                uint32_t yy = by * 4 + py;
+                if (yy < y || yy >= y + h) continue;
+                for (uint32_t pxx = 0; pxx < 4; pxx++) {
+                    uint32_t xx = bx * 4 + pxx;
+                    if (xx < x || xx >= x + w) continue;
+                    memcpy(out + (size_t)(yy - y) * out_pitch + (xx - x) * 4, px + (py * 4 + pxx) * 4, 4);
+                }
+            }
+        }
+    }
+}
+
+// Back to RGBA, for a picture about to be written or drawn into. 0 if there's no memory for that (it stays as it is).
+static int unpack(Tex* t) {
+    if (!t->packed) return 1;
+    if (g_gpu_lost) return 0;
+    GX2Texture rgba;
+    calc_tex(&rgba, t->tex.surface.width, t->tex.surface.height, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8,
+             GX2_SURFACE_USE_TEXTURE_COLOR_BUFFER_TV, GX2_TILE_MODE_LINEAR_ALIGNED);
+    uint8_t* img = (uint8_t*)gpu_alloc(rgba.surface.imageSize, rgba.surface.alignment);
+    if (!img) return 0;
+    bc3_read(t, 0, 0, rgba.surface.width, rgba.surface.height, img, rgba.surface.pitch * 4);
+    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, img, rgba.surface.imageSize);
+    rgba.surface.image = img;
+    g_packed_saved -= t->saved < g_packed_saved ? t->saved : g_packed_saved;
+    t->saved = 0;
+    defer_free(t->tex.surface.image); // (the GPU may still be drawing with it)
+    t->tex = rgba;
+    t->packed = 0;
+    t->unpacks++;
+    g_unpacked_count++;
+    return 1;
+}
+
+// A worker's finished picture: swapped in if it's still the same picture, unchanged. Main thread.
+static void pack_finish(void) {
+    if (!g_pack.busy || !g_pack.done) return;
+    __sync_synchronize();
+    PackJob* j = &g_pack;
+    j->busy = 0;
+    Tex* t = j->id < g_ntexs ? &g_texs[j->id] : NULL;
+    if (!j->free_src && !g_gpu_lost && t && t->used && t->serial == j->serial && t->changes == j->changes &&
+        t->tex.surface.image == j->src && !t->has_target && !t->packed) {
+        GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, j->dst, j->dst_size); // (the GPU may hold this memory's old contents)
+        t->saved = t->tex.surface.imageSize - j->tex.surface.imageSize;
+        g_packed_saved += t->saved;
+        defer_free((void*)j->src);
+        t->tex = j->tex;
+        t->tex.surface.image = j->dst;
+        t->packed = 1;
+        g_packed_count++;
+        if (g_packed_count <= 3 || g_packed_count % 200 == 0) {
+            char m[160];
+            snprintf(m, sizeof(m), "pictures: %u stored compressed so far (latest %ux%u), saving %u MB; %u unpacked again",
+                     (unsigned)g_packed_count, (unsigned)j->w, (unsigned)j->h, (unsigned)(g_packed_saved >> 20),
+                     (unsigned)g_unpacked_count);
+            plat_log(2, m);
+        }
+    } else {
+        defer_free(j->dst);
+        if (j->free_src) defer_free((void*)j->src);
+    }
+}
+
+// Waits for the worker (before everything is freed at once).
+static void pack_wait(void) {
+    while (g_pack.busy && !g_pack.done) OSSleepTicks(OSMillisecondsToTicks(1));
+    pack_finish();
+}
+
+static int pack_candidate(const Tex* t) {
+    const GX2Surface* s = &t->tex.surface;
+    return t->used && s->image && !t->packed && !t->has_target && !t->blank && t->unpacks < 2 && !s->mipmaps &&
+           s->format == GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8 && s->tileMode == GX2_TILE_MODE_LINEAR_ALIGNED &&
+           s->width * s->height >= PACK_MIN_PIXELS && g_frame_no - t->changed_frame >= PACK_AFTER_FRAMES;
+}
+
+// Once a frame: takes the worker's finished picture and hands it the next one.
+static void pack_step(void) {
+    pack_finish();
+    if (g_pack.busy || g_gpu_lost || g_gpu_bytes < PACK_ABOVE || !g_ntexs) return;
+    for (uint32_t n = 0; n < 256; n++) {
+        uint32_t id = g_pack_cursor++ % g_ntexs;
+        Tex* t = &g_texs[id];
+        if (!id || !pack_candidate(t)) continue;
+        if (!pack_thread_ok()) return;
+        PackJob* j = &g_pack;
+        calc_tex(&j->tex, t->tex.surface.width, t->tex.surface.height, GX2_SURFACE_FORMAT_UNORM_BC3,
+                 GX2_SURFACE_USE_TEXTURE, GX2_TILE_MODE_LINEAR_ALIGNED);
+        if (j->tex.surface.imageSize >= t->tex.surface.imageSize) continue;
+        g_alloc_quiet = 1; // (no memory now: try again later)
+        j->dst = (uint8_t*)gpu_alloc(j->tex.surface.imageSize, j->tex.surface.alignment);
+        g_alloc_quiet = 0;
+        if (!j->dst) return;
+        j->id = id;
+        j->serial = t->serial;
+        j->changes = t->changes;
+        j->src = (const uint8_t*)t->tex.surface.image;
+        j->src_pitch = t->tex.surface.pitch * 4;
+        j->src_size = t->tex.surface.imageSize;
+        j->dst_pitch = j->tex.surface.pitch * 16;
+        j->dst_size = j->tex.surface.imageSize;
+        j->w = t->tex.surface.width;
+        j->h = t->tex.surface.height;
+        j->free_src = 0;
+        j->done = 0;
+        j->busy = 1;
+        __sync_synchronize();
+        OSMessage m = { 0 };
+        m.args[0] = (uint32_t)(uintptr_t)j;
+        if (!OSSendMessage(&g_pack_queue, &m, OS_MESSAGE_FLAGS_NONE)) {
+            j->busy = 0;
+            defer_free(j->dst);
+        }
+        return;
+    }
+}
+
+// Something is about to write into or draw into this picture: whatever the worker makes of it now is out of date.
+static void touched(Tex* t) {
+    t->changes++;
+    t->changed_frame = g_frame_no;
+}
+
 // A picture that couldn't get memory (GPU memory full) has no image. Drawing with it or into it anyway had the
 // GPU read and write address 0: striped garbage on screen, then a crash (Quiplash 3's final round and credits).
 // It asks for memory again once a frame, and until it gets some it's left out (starting clear: what was
@@ -598,7 +872,8 @@ static int tex_ok(Tex* t) {
 // drawn yet may borrow the game screen's (see shared_db_fits); otherwise (Stage3D, Pixel Bender, a masked blend)
 // it gets its own now.
 static int target_ok_ex(Tex* t, int lazy) {
-    if (!tex_ok(t)) return 0;
+    if (!unpack(t) || !tex_ok(t)) return 0;
+    touched(t);
     make_target_ex(t, lazy);
     if (t->db_shared) {
         if (lazy && shared_db_fits(t)) {
@@ -625,7 +900,9 @@ static int target_ok(Tex* t) {
 }
 
 static void free_tex(Tex* t) {
-    defer_free(t->tex.surface.image);
+    if (g_pack.busy && t->tex.surface.image && t->tex.surface.image == g_pack.src) g_pack.free_src = 1; // (the worker is reading it)
+    else defer_free(t->tex.surface.image);
+    if (t->packed) g_packed_saved -= t->saved < g_packed_saved ? t->saved : g_packed_saved;
     if (t->tex.surface.mipmaps) defer_free(t->tex.surface.mipmaps);
     if (t->has_target && !t->db_shared) defer_free(t->db.surface.image);
     memset(t, 0, sizeof(*t));
@@ -724,7 +1001,8 @@ static void write_pixels(Tex* t, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     uint8_t* img = (uint8_t*)t->tex.surface.image;
     // (Not once the system has taken the GPU away: leaving a game with HOME > Close Software redrew the keyboard
     // tab here, and telling the GPU about it crashed on the way out.)
-    if (!img || g_gpu_lost) return;
+    touched(t);
+    if (!img || g_gpu_lost || t->packed) return; // (packed: no memory to unpack it, see prepare_update)
     uint32_t pitch = t->tex.surface.pitch * 4;
     for (uint32_t row = 0; row < h; row++)
         memcpy(img + (size_t)(y + row) * pitch + x * 4, rgba + (size_t)row * stride, (size_t)w * 4);
@@ -746,6 +1024,9 @@ uint32_t gfx_tex_create(uint32_t w, uint32_t h, const uint8_t* rgba, uint32_t st
     Tex* t = &g_texs[id];
     memset(t, 0, sizeof(*t));
     t->used = 1;
+    static uint32_t serial;
+    t->serial = ++serial;
+    t->changed_frame = g_frame_no;
     if (w > 8192) w = 8192;
     if (h > 8192) h = 8192;
     set_tex_surface(t, w ? w : 1, h ? h : 1, rgba == NULL || w == 0 || h == 0);
@@ -772,6 +1053,8 @@ static void settle_target(Tex* t) {
 // The GPU may still be reading this texture for an earlier draw: wait only as long as that needs. A full
 // wait here (which includes the TV's refresh) cost games that update a bitmap every frame a whole frame.
 static void prepare_update(Tex* t) {
+    unpack(t); // (if there's no memory for it, the write is dropped)
+    touched(t);
     settle_target(t);
     if (t->drawn_epoch == g_epoch || g_c3d_drew) gpu_sync();
     else if (t->drawn_epoch && t->drawn_epoch == g_prev_epoch) gpu_wait_last_frame();
@@ -845,6 +1128,7 @@ uint8_t* gfx_tex_update_begin(uint32_t id, uint32_t x, uint32_t y, uint32_t* pit
     if (id >= g_ntexs || !g_texs[id].used || !g_texs[id].tex.surface.image) return NULL;
     Tex* t = &g_texs[id];
     prepare_update(t);
+    if (t->packed) return NULL;
     *pitch = t->tex.surface.pitch * 4;
     return (uint8_t*)t->tex.surface.image + (size_t)y * *pitch + x * 4;
 }
@@ -853,6 +1137,7 @@ uint8_t* gfx_tex_update_begin(uint32_t id, uint32_t x, uint32_t y, uint32_t* pit
 uint8_t* gfx_tex_new_pixels(uint32_t id, uint32_t* pitch) {
     if (id >= g_ntexs || !g_texs[id].used) return NULL;
     g_texs[id].blank = 1; // (until gfx_tex_update_end)
+    touched(&g_texs[id]);
     if (!g_texs[id].tex.surface.image || g_gpu_lost) return NULL;
     *pitch = g_texs[id].tex.surface.pitch * 4;
     return (uint8_t*)g_texs[id].tex.surface.image;
@@ -860,6 +1145,7 @@ uint8_t* gfx_tex_new_pixels(uint32_t id, uint32_t* pitch) {
 
 void gfx_tex_update_end(uint32_t id, uint32_t y, uint32_t h) {
     pixels_written(&g_texs[id], y, h);
+    touched(&g_texs[id]);
     g_texs[id].blank = 0;
 }
 
@@ -886,6 +1172,10 @@ static void screen_to_linear(void) {
 }
 
 static void read_pixels(Tex* t, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t* out) {
+    if (t->packed) { // (only ever made from pixels the CPU wrote: nothing to wait for)
+        bc3_read(t, x, y, w, h, out, w * 4);
+        return;
+    }
     settle_target(t);
     gpu_sync();
     uint8_t* img = (uint8_t*)t->tex.surface.image;
@@ -1466,6 +1756,7 @@ void gfx_c3d_draw(const uint32_t* w, uint32_t n) {
 }
 
 void gfx_reset(void) {
+    pack_wait();
     for (uint32_t i = 0; i < g_nmeshes; i++) gfx_mesh_free(i);
     for (uint32_t i = 0; i < g_ntexs; i++) gfx_tex_free(i);
     for (uint32_t i = 0; i < g_c3d_nbufs; i++) gfx_c3d_buf_free(i);
@@ -2348,6 +2639,7 @@ void gfx_gx2_present(void) {
     g_prev_ts = ts;
     g_frame_no++;
     check_heap_room();
+    pack_step();
     g_prev_epoch = g_epoch;
     g_epoch++;
     g_c3d_drew = 0;
