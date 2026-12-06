@@ -103,6 +103,9 @@ struct WsTap {
     upgraded: bool,
     off: bool,
     pending: Vec<u8>,
+    /// When the unfinished frame in `pending` started waiting, and whether that wait was reported.
+    since: Option<Instant>,
+    warned: bool,
 }
 
 const WS_LOG_CHARS: usize = 300;
@@ -110,7 +113,7 @@ const WS_MAX_FRAME: u64 = 8 * 1024 * 1024;
 
 impl WsTap {
     fn new(dir: &'static str) -> Self {
-        WsTap { dir, upgraded: false, off: false, pending: Vec::new() }
+        WsTap { dir, upgraded: false, off: false, pending: Vec::new(), since: None, warned: false }
     }
 
     fn feed(&mut self, data: &[u8]) {
@@ -134,6 +137,19 @@ impl WsTap {
         }
         while let Some(used) = self.frame() {
             self.pending.drain(..used);
+            self.since = None;
+            self.warned = false;
+        }
+        // A frame that stays unfinished while more data arrives means the bytes went out of step.
+        if self.pending.is_empty() {
+            self.since = None;
+        } else if !self.off {
+            let since = *self.since.get_or_insert_with(Instant::now);
+            if !self.warned && since.elapsed() > Duration::from_secs(3) {
+                let head: Vec<String> = self.pending.iter().take(14).map(|b| format!("{b:02x}")).collect();
+                host::log(1, &format!("ws {} a message has waited 3 s to be complete ({} bytes here, starts {})", self.dir, self.pending.len(), head.join(" ")));
+                self.warned = true;
+            }
         }
     }
 

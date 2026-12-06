@@ -51,7 +51,21 @@ typedef struct {
     OSMutex lock;
     OSThread* thread;
     uint8_t* stack;
+    // What the connection thread is doing, for the "nothing received" warning (it runs on the game's thread).
+    volatile uint32_t bytes_in, bytes_out, last_in_ms;
+    volatile int step;
+    volatile int kill;  // nothing came for too long: the thread closes the connection
+    int quiet_logged;
 } Sock;
+
+enum { STEP_IDLE, STEP_WAITING, STEP_READING, STEP_WRITING };
+static const char* const STEP_NAMES[] = { "idle", "waiting for data", "reading", "sending" };
+#define QUIET_WARN_MS 30000
+#define QUIET_CLOSE_MS 45000 // (Jackbox's server pings every 10 s)
+
+static uint32_t now_ms(void) {
+    return (uint32_t)OSTicksToMilliseconds(OSGetSystemTime());
+}
 
 static Sock g_socks[MAX_SOCKS];
 static OSMutex g_ca_lock;
@@ -128,17 +142,21 @@ static void load_ca(void) {
     OSUnlockMutex(&g_ca_lock);
 }
 
+static int would_block(void) {
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS;
+}
+
 static int net_send(void* ctx, const unsigned char* buf, size_t len) {
     int fd = *(int*)ctx;
     int n = send(fd, buf, len, 0);
-    if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_NET_SEND_FAILED;
+    if (n < 0) return would_block() ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_NET_SEND_FAILED;
     return n;
 }
 
 static int net_recv(void* ctx, unsigned char* buf, size_t len) {
     int fd = *(int*)ctx;
     int n = recv(fd, buf, len, 0);
-    if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_NET_RECV_FAILED;
+    if (n < 0) return would_block() ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_NET_RECV_FAILED;
     if (n == 0) return MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY;
     return n;
 }
@@ -172,6 +190,13 @@ static int open_tcp(Sock* s) {
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 #endif
+#ifdef SO_NONBLOCK
+    // Non-blocking from here: a connection that goes silent mid-message can't freeze the thread (it then
+    // couldn't send either, or notice it was asked to close).
+    int nb = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_NONBLOCK, &nb, sizeof(nb)) != 0)
+        logf_net(1, "net: %s: couldn't make the connection non-blocking (errno %d)", s->host, errno);
+#endif
     return fd;
 }
 
@@ -181,6 +206,20 @@ static int wait_readable(int fd, int ms) {
     FD_SET(fd, &r);
     struct timeval tv = { 0, ms * 1000 };
     return select(fd + 1, &r, NULL, NULL, &tv) > 0;
+}
+
+static void wait_writable(int fd, int ms) {
+    fd_set w;
+    FD_ZERO(&w);
+    FD_SET(fd, &w);
+    struct timeval tv = { 0, ms * 1000 };
+    select(fd + 1, NULL, &w, NULL, &tv);
+}
+
+// Waits a little for what mbedTLS asked for (WANT_READ or WANT_WRITE).
+static void wait_for(int fd, int r) {
+    if (r == MBEDTLS_ERR_SSL_WANT_READ) wait_readable(fd, 20);
+    else wait_writable(fd, 20);
 }
 
 static int sock_main(int argc, const char** argv) {
@@ -215,8 +254,10 @@ static int sock_main(int argc, const char** argv) {
         if (!r) r = mbedtls_ssl_set_hostname(&ssl, s->host);
         if (!r) {
             mbedtls_ssl_set_bio(&ssl, &fd, net_send, net_recv, NULL);
-            while ((r = mbedtls_ssl_handshake(&ssl)) == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
+            while ((r = mbedtls_ssl_handshake(&ssl)) == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
                 if (s->game_closed) break;
+                wait_for(fd, r);
+            }
         }
         if (r) {
             char e[100];
@@ -236,11 +277,17 @@ static int sock_main(int argc, const char** argv) {
     }
     logf_net(2, "net: connected to %s:%u%s in %u ms", s->host, (unsigned)s->port, s->tls ? " (TLS)" : "",
              (unsigned)OSTicksToMilliseconds(OSGetSystemTime() - t0));
+    s->last_in_ms = now_ms();
     s->state = ST_OPEN;
 
     uint8_t* chunk = (uint8_t*)malloc(16384);
     if (!chunk) goto fail;
     while (!s->game_closed) {
+        if (s->kill) {
+            logf_net(1, "net: %s: nothing received for %u s, closing the connection (the game may reconnect)", s->host,
+                     (unsigned)(QUIET_CLOSE_MS / 1000));
+            break;
+        }
         // send what the game gave
         OSLockMutex(&s->lock);
         uint32_t n = s->out.len < 16384 ? s->out.len : 16384;
@@ -248,11 +295,20 @@ static int sock_main(int argc, const char** argv) {
         OSUnlockMutex(&s->lock);
         if (n) {
             int w;
+            s->step = STEP_WRITING;
             if (s->tls) {
-                while ((w = mbedtls_ssl_write(&ssl, chunk, n)) == MBEDTLS_ERR_SSL_WANT_WRITE || w == MBEDTLS_ERR_SSL_WANT_READ) {}
+                while ((w = mbedtls_ssl_write(&ssl, chunk, n)) == MBEDTLS_ERR_SSL_WANT_WRITE || w == MBEDTLS_ERR_SSL_WANT_READ) {
+                    if (s->game_closed || s->kill) break;
+                    wait_for(fd, w);
+                }
             } else {
-                w = send(fd, chunk, n, 0);
+                while ((w = send(fd, chunk, n, 0)) < 0 && would_block()) {
+                    if (s->game_closed || s->kill) break;
+                    wait_writable(fd, 20);
+                }
             }
+            s->step = STEP_IDLE;
+            if (w > 0) s->bytes_out += (uint32_t)w;
             if (w <= 0) {
                 logf_net(1, "net: sending to %s failed (%d)", s->host, w);
                 break;
@@ -263,22 +319,29 @@ static int sock_main(int argc, const char** argv) {
         }
         // receive
         int pending = s->tls && mbedtls_ssl_get_bytes_avail(&ssl) > 0;
+        s->step = STEP_WAITING;
         if (!pending && !wait_readable(fd, n ? 0 : 4)) continue;
         int got;
+        s->step = STEP_READING;
         if (s->tls) {
             got = mbedtls_ssl_read(&ssl, chunk, 16384);
+            s->step = STEP_IDLE;
             if (got == MBEDTLS_ERR_SSL_WANT_READ || got == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
 #ifdef MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET
             if (got == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
 #endif
         } else {
             got = recv(fd, chunk, 16384, 0);
+            s->step = STEP_IDLE;
+            if (got < 0 && would_block()) continue;
         }
         if (got <= 0) {
             if (got != 0 && got != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) logf_net(1, "net: %s: connection lost (%d)", s->host, got);
             else logf_net(2, "net: %s closed the connection", s->host);
             break;
         }
+        s->bytes_in += (uint32_t)got;
+        s->last_in_ms = now_ms();
         OSLockMutex(&s->lock);
         int ok = buf_put(&s->in, chunk, (uint32_t)got);
         OSUnlockMutex(&s->lock);
@@ -380,9 +443,28 @@ uint32_t plat_sock_send(uint32_t id, const uint8_t* data, uint32_t len) {
     return ok ? len : 0;
 }
 
+// From the game's side (every tick): warns when an open connection has gone quiet, and has it closed if that lasts.
+static void check_quiet(Sock* s) {
+    if (s->state != ST_OPEN || !s->tls) return;
+    uint32_t quiet = now_ms() - s->last_in_ms;
+    if (quiet < QUIET_WARN_MS) {
+        s->quiet_logged = 0;
+        return;
+    }
+    if (!s->quiet_logged) {
+        int step = s->step;
+        logf_net(1, "net: nothing received from %s for %u s (so far %u KB in, %u KB out; its thread is %s)", s->host,
+                 (unsigned)(quiet / 1000), (unsigned)(s->bytes_in / 1024), (unsigned)(s->bytes_out / 1024),
+                 step >= 0 && step <= STEP_WRITING ? STEP_NAMES[step] : "?");
+        s->quiet_logged = 1;
+    }
+    if (quiet >= QUIET_CLOSE_MS) s->kill = 1;
+}
+
 uint32_t plat_sock_recv(uint32_t id, uint8_t* buf, uint32_t cap) {
     Sock* s = get(id);
     if (!s) return 0;
+    check_quiet(s);
     OSLockMutex(&s->lock);
     uint32_t n = s->in.len < cap ? s->in.len : cap;
     if (n) {
