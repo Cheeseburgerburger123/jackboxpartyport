@@ -29,6 +29,7 @@ void gfx_tex_update(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 #ifdef __WIIU__
 uint8_t* gfx_tex_update_begin(uint32_t id, uint32_t x, uint32_t y, uint32_t* pitch);
 void gfx_tex_update_end(uint32_t id, uint32_t y, uint32_t h);
+uint8_t* gfx_tex_new_pixels(uint32_t id, uint32_t* pitch); // a just-created picture's memory (no GPU wait), or NULL
 #endif
 void rw_core_collect(void);
 // BitmapData.perlinNoise, natively (perlin.c). flags: stitch, fractal, grayscale, transparent, then the channels.

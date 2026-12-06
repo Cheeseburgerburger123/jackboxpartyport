@@ -161,11 +161,24 @@ u32 w2c_rw_host_tex_create(struct w2c_rw* rw, u32 w, u32 h, u32 rgba, u32 stride
     (void)rw;
     if (!rgba) return gfx_tex_create(w, h, NULL, w * 4);
     if (h && !in_bounds(rgba, stride * (h - 1) + w * 4)) return 0;
+#ifdef __WIIU__
+    // Straight into the new picture, like updates below. Going through a copy needed the picture's size again in the
+    // C heap, which is full late in a game: 200 pictures in a Quiplash 3 game stayed blank (the "Top answers" cards).
+    uint32_t id = gfx_tex_create(w, h, NULL, w * 4);
+    uint32_t pitch, cw = w > 8192 ? 8192 : w, ch = h > 8192 ? 8192 : h; // (gfx_tex_create's limits)
+    uint8_t* d = id ? gfx_tex_new_pixels(id, &pitch) : NULL;
+    if (d) {
+        for (u32 row = 0; row < ch; row++) copy_out(d + (size_t)row * pitch, rgba + row * stride, cw * 4);
+        gfx_tex_update_end(id, 0, ch);
+    }
+    return id; // (no GPU memory: a blank texture of the right size, or texture 0 if there's no room for that either)
+#else
     uint8_t* p = pixels_out(rgba, w, h, stride);
     // (Out of memory: a blank texture of the right size, or texture 0 if there's no room for that either.)
     uint32_t id = gfx_tex_create(w, h, p, w * 4);
     free(p);
     return id;
+#endif
 }
 
 void w2c_rw_host_tex_update(struct w2c_rw* rw, u32 id, u32 x, u32 y, u32 w, u32 h, u32 rgba, u32 stride) {

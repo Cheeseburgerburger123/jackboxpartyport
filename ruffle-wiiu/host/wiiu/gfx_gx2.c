@@ -755,6 +755,13 @@ uint8_t* gfx_tex_update_begin(uint32_t id, uint32_t x, uint32_t y, uint32_t* pit
     return (uint8_t*)t->tex.surface.image + (size_t)y * *pitch + x * 4;
 }
 
+// A picture just made by gfx_tex_create: the GPU hasn't used it yet, so no waiting. NULL if it got no memory.
+uint8_t* gfx_tex_new_pixels(uint32_t id, uint32_t* pitch) {
+    if (id >= g_ntexs || !g_texs[id].used || !g_texs[id].tex.surface.image || g_gpu_lost) return NULL;
+    *pitch = g_texs[id].tex.surface.pitch * 4;
+    return (uint8_t*)g_texs[id].tex.surface.image;
+}
+
 void gfx_tex_update_end(uint32_t id, uint32_t y, uint32_t h) {
     pixels_written(&g_texs[id], y, h);
 }
