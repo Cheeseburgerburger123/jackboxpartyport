@@ -10,7 +10,7 @@ This fork adds what the Jackbox Party Starter needs to run on the Wii U: interne
 | Tee K.O. | Works. |
 | Trivia Murder Party 2 | Doesn't work, and probably never will: it loads far more than the Wii U's memory can hold. |
 
-Other Jackbox Party Packs built the same way (such as Party Pack 7) might work with the same changes, but they're untested. Standalone games such as Drawful 2 don't work.
+Other Jackbox Party Packs built the same way (such as Party Pack 7) might work with the same changes, but they're untested. Standalone games such as Drawful 2 don't work. EDIT: Drawful 2 works but painfully slow.
 
 ### 1. Download the right build
 
