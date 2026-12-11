@@ -13,14 +13,16 @@ use std::sync::Mutex;
 
 /// Most kept for shapes and for pictures waiting for memory (they live in the game's memory meanwhile).
 const SHAPE_KEEP_MAX: usize = 16 << 20;
-/// (Raised from 32 MB: late in a Quiplash 3 game the 32 were full and 132 more pictures were lost. The game's memory
-/// had ~180 MB to spare, of its 752 MB.)
-const PICTURE_KEEP_MAX: usize = 96 << 20;
+/// Counted packed (see pack). GPU memory and the game's memory share one block (the game's grows down from the
+/// top, GPU memory up from the bottom), so pictures kept here at full size only moved the space from one side to
+/// the other: run #48 moved 838 pictures (98 MB) out, the game's memory grew by as much, and the credits' video
+/// still found no GPU memory. Packed, the same pictures take a third or less.
+const PICTURE_KEEP_MAX: usize = 64 << 20;
 /// Pictures are moved out of GPU memory (see evict_step) only while the game's memory stays below this, so it keeps
 /// room of its own below the host's 752 MB.
 const EVICT_MEMORY_LIMIT: usize = 680 << 20;
-/// Most moved out in a frame (copying costs a little time).
-const EVICT_BYTES_PER_FRAME: usize = 4 << 20;
+/// Most moved out in a frame, unpacked (copying and packing cost time; at least one picture is moved).
+const EVICT_BYTES_PER_FRAME: usize = 1 << 20;
 /// Tries a frame: each failed one costs little (the host gives up at once after its first failure in a frame).
 const SHAPE_TRIES_PER_FRAME: u32 = 64;
 const PICTURE_TRIES_PER_FRAME: u32 = 12;
@@ -40,8 +42,11 @@ static PICTURES_BACK: AtomicU32 = AtomicU32::new(0);
 static PICTURES_LOST: AtomicU32 = AtomicU32::new(0);
 static PICTURES_MOVED_OUT: AtomicU32 = AtomicU32::new(0);
 
-/// Pictures waiting, by host texture id: their pixels (RGBA, rows w * 4 apart), width and height.
+/// Pictures waiting, by host texture id: their pixels (RGBA, rows w * 4 apart) packed, width and height.
 static PICTURES: Mutex<Option<HashMap<u32, (Vec<u8>, u32, u32)>>> = Mutex::new(None);
+/// Room to read a picture out of the GPU, or unpack one, kept between uses (so the game's memory doesn't keep
+/// growing for buffers that are only needed for a moment).
+static SCRATCH: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 static PICTURE_KEPT_BYTES: AtomicUsize = AtomicUsize::new(0);
 static PICTURES_WAITING: AtomicU32 = AtomicU32::new(0);
 
@@ -97,22 +102,27 @@ fn evict_step() {
         let (w, h) = (size >> 16, size & 0xffff);
         let bytes = (w * h * 4) as usize;
         if bytes == 0
-            || PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + bytes > PICTURE_KEEP_MAX
+            || PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + bytes / 2 > PICTURE_KEEP_MAX
             || game_memory_bytes() + bytes > EVICT_MEMORY_LIMIT
         {
             return;
         }
-        let mut pixels = Vec::new();
-        if pixels.try_reserve_exact(bytes).is_err() {
-            return;
-        }
-        pixels.resize(bytes, 0);
-        if unsafe { host::host_tex_evict(id, pixels.as_mut_ptr()) } == 0 {
-            return;
-        }
+        let packed = {
+            let mut scratch = SCRATCH.lock().unwrap();
+            scratch.clear();
+            if scratch.try_reserve(bytes).is_err() {
+                return;
+            }
+            scratch.resize(bytes, 0);
+            if unsafe { host::host_tex_evict(id, scratch.as_mut_ptr()) } == 0 {
+                return;
+            }
+            pack(&scratch, w, h)
+        };
+        let kept = packed.len();
         let mut map = PICTURES.lock().unwrap();
-        let old = map.get_or_insert_with(HashMap::new).insert(id, (pixels, w, h));
-        PICTURE_KEPT_BYTES.fetch_add(bytes, Ordering::Relaxed);
+        let old = map.get_or_insert_with(HashMap::new).insert(id, (packed, w, h));
+        PICTURE_KEPT_BYTES.fetch_add(kept, Ordering::Relaxed);
         match old {
             Some(old) => {
                 PICTURE_KEPT_BYTES.fetch_sub(old.0.len(), Ordering::Relaxed);
@@ -205,13 +215,15 @@ pub fn picture_uploaded(id: u32, rgba: &[u8], w: u32, h: u32) {
         return;
     }
     let bytes = (w * h * 4) as usize;
-    if rgba.len() < bytes || PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + bytes > PICTURE_KEEP_MAX {
+    if rgba.len() < bytes || PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + bytes / 2 > PICTURE_KEEP_MAX {
         PICTURES_LOST.fetch_add(1, Ordering::Relaxed);
         return;
     }
+    let packed = pack(&rgba[..bytes], w, h);
+    let kept = packed.len();
     let mut map = PICTURES.lock().unwrap();
-    let old = map.get_or_insert_with(HashMap::new).insert(id, (rgba[..bytes].to_vec(), w, h));
-    PICTURE_KEPT_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    let old = map.get_or_insert_with(HashMap::new).insert(id, (packed, w, h));
+    PICTURE_KEPT_BYTES.fetch_add(kept, Ordering::Relaxed);
     match old {
         Some(old) => {
             PICTURE_KEPT_BYTES.fetch_sub(old.0.len(), Ordering::Relaxed);
@@ -241,13 +253,17 @@ pub fn picture_drawn(id: u32) {
     }
     let mut guard = PICTURES.lock().unwrap();
     let Some(map) = guard.as_mut() else { return };
-    let Some((rgba, w, h)) = map.get(&id) else { return };
+    let Some((packed, w, h)) = map.get(&id) else { return };
     if !may_try(&PICTURE_TRIES, &PICTURE_FAILED, PICTURE_TRIES_PER_FRAME) {
         return;
     }
     // (host_tex_blank asks for the memory again; it's still blank if there isn't any.)
     if unsafe { host::host_tex_blank(id) } != 0 {
-        unsafe { host::host_tex_update(id, 0, 0, *w, *h, rgba.as_ptr(), *w * 4) };
+        let mut scratch = SCRATCH.lock().unwrap();
+        if !unpack(packed, *w, *h, &mut scratch) {
+            return;
+        }
+        unsafe { host::host_tex_update(id, 0, 0, *w, *h, scratch.as_ptr(), *w * 4) };
         if unsafe { host::host_tex_blank(id) } != 0 {
             PICTURE_FAILED.store(FRAME.load(Ordering::Relaxed), Ordering::Relaxed);
             return;
@@ -267,8 +283,12 @@ pub fn read_kept(id: u32, x: u32, y: u32, w: u32, h: u32, out: &mut [u8]) -> boo
         return false;
     }
     let guard = PICTURES.lock().unwrap();
-    let Some((rgba, pw, ph)) = guard.as_ref().and_then(|m| m.get(&id)) else { return false };
+    let Some((packed, pw, ph)) = guard.as_ref().and_then(|m| m.get(&id)) else { return false };
     if x + w > *pw || y + h > *ph || out.len() < (w * h * 4) as usize {
+        return false;
+    }
+    let mut rgba = SCRATCH.lock().unwrap();
+    if !unpack(packed, *pw, *ph, &mut rgba) {
         return false;
     }
     for row in 0..h as usize {
@@ -277,4 +297,117 @@ pub fn read_kept(id: u32, x: u32, y: u32, w: u32, h: u32, out: &mut [u8]) -> boo
         out[to..to + w as usize * 4].copy_from_slice(&rgba[from..from + w as usize * 4]);
     }
     true
+}
+
+/// Kept pictures are stored packed: cartoon art has long runs of one colour (most of all, transparent areas) and
+/// rows that repeat the one above. Each op is a byte: its top 2 bits say which, its low 6 bits the count - 1
+/// (1 to 64 pixels). 0: that many pixels follow; 1: the next pixel, that many times; 2: copied from the row above;
+/// 3: the last pixel again, that many times.
+pub fn pack(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let n = (w * h) as usize;
+    let w = w as usize;
+    let px = |i: usize| -> [u8; 4] { [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]] };
+    let mut out = Vec::with_capacity(n / 4 + 16);
+    let mut i = 0;
+    let mut lit_start = usize::MAX; // where a literal op's byte is, while one is open
+    while i < n {
+        let p = px(i);
+        let max = (n - i).min(64);
+        let mut up = 0;
+        if i >= w {
+            while up < max && px(i + up) == px(i + up - w) {
+                up += 1;
+            }
+        }
+        let mut prev = 0;
+        if i > 0 && p == px(i - 1) {
+            while prev < max && px(i + prev) == p {
+                prev += 1;
+            }
+        }
+        let mut run = 1;
+        while run < max && px(i + run) == p {
+            run += 1;
+        }
+        let best = up.max(prev);
+        if best >= 2 || (best == 1 && run < 3) && best > 0 {
+            lit_start = usize::MAX;
+            if prev >= up {
+                out.push(0xC0 | (prev - 1) as u8);
+                i += prev;
+            } else {
+                out.push(0x80 | (up - 1) as u8);
+                i += up;
+            }
+        } else if run >= 3 {
+            lit_start = usize::MAX;
+            out.push(0x40 | (run - 1) as u8);
+            out.extend_from_slice(&p);
+            i += run;
+        } else {
+            if lit_start == usize::MAX || out[lit_start] & 0x3f == 63 {
+                lit_start = out.len();
+                out.push(0x00);
+            } else {
+                out[lit_start] += 1;
+            }
+            out.extend_from_slice(&p);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Unpacks into `out` (w * h * 4 bytes). false if the data doesn't fit (it never should).
+pub fn unpack(data: &[u8], w: u32, h: u32, out: &mut Vec<u8>) -> bool {
+    let n = (w * h) as usize * 4;
+    let row = w as usize * 4;
+    out.clear();
+    out.reserve(n);
+    let mut at = 0;
+    while at < data.len() {
+        let op = data[at];
+        at += 1;
+        let count = (op & 0x3f) as usize + 1;
+        match op >> 6 {
+            0 => {
+                if at + count * 4 > data.len() {
+                    return false;
+                }
+                out.extend_from_slice(&data[at..at + count * 4]);
+                at += count * 4;
+            }
+            1 => {
+                if at + 4 > data.len() {
+                    return false;
+                }
+                for _ in 0..count {
+                    out.extend_from_slice(&data[at..at + 4]);
+                }
+                at += 4;
+            }
+            2 => {
+                if out.len() < row {
+                    return false;
+                }
+                for _ in 0..count {
+                    let from = out.len() - row;
+                    out.extend_from_within(from..from + 4);
+                }
+            }
+            _ => {
+                if out.len() < 4 {
+                    return false;
+                }
+                for _ in 0..count {
+                    let from = out.len() - 4;
+                    out.extend_from_within(from..from + 4);
+                }
+            }
+        }
+        if out.len() > n {
+            return false;
+        }
+    }
+    out.len() == n
 }
