@@ -63,6 +63,8 @@ typedef struct {
     uint32_t changes;       // bumped by every write or draw into it
     uint32_t changed_frame; // when it last changed
     uint32_t unpacks;       // how often it had to be unpacked again: after 2, it stays as it is
+    int evictable;          // made from the game's pixels, which the game side can upload again (see gfx_tex_evict_pick)
+    uint32_t drawn_frame;   // the frame a draw last read it
 } Tex;
 
 static Mesh* g_meshes;
@@ -906,6 +908,69 @@ static int target_ok(Tex* t) {
     return target_ok_ex(t, 0);
 }
 
+// Late in a Quiplash 3 game GPU memory stays full: the pictures of every round so far are still held by the game,
+// though most aren't on screen any more, and the credits (scrolling text, background video) found no memory at all.
+// While memory is short, a picture made from the game's pixels that hasn't been drawn for a while is moved out:
+// the game side copies its pixels into its own memory (which has room to spare) and its GPU memory is freed. The
+// next time the game draws it, it's uploaded again (ruffle/wiiu/src/retry.rs, the same path as a picture that got
+// no memory when it was made).
+#define EVICT_ABOVE (160u << 20)  // GPU memory in use from which pictures are moved out
+#define EVICT_IDLE_FRAMES 600     // not drawn or changed for this many frames (10 s at 60 fps)
+static uint32_t g_evict_cursor;
+
+void gfx_tex_set_evictable(uint32_t id) {
+    if (id < g_ntexs && g_texs[id].used) g_texs[id].evictable = 1;
+}
+
+static int evict_candidate(Tex* t) {
+    GX2Surface* s = &t->tex.surface;
+    uint32_t last = t->drawn_frame > t->changed_frame ? t->drawn_frame : t->changed_frame;
+    return t->used && t->evictable && s->image && !t->has_target && !t->blank && !t->packed && !s->mipmaps &&
+           s->format == GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8 && s->tileMode == GX2_TILE_MODE_LINEAR_ALIGNED &&
+           s->width * s->height >= 64 * 64 && s->width <= 0xffff && s->height <= 0xffff &&
+           g_frame_no - last >= EVICT_IDLE_FRAMES && t->drawn_epoch != g_epoch && t->drawn_epoch != g_prev_epoch;
+}
+
+// A picture to move out now (0: none, or memory isn't short).
+uint32_t gfx_tex_evict_pick(void) {
+    if (g_gpu_lost || g_ntexs < 2) return 0;
+    int recent_failure = g_alloc_failed_frame && g_frame_no + 1 - g_alloc_failed_frame < EVICT_IDLE_FRAMES;
+    if (g_gpu_bytes < EVICT_ABOVE && !recent_failure) return 0;
+    for (uint32_t n = 0; n < 512; n++) {
+        uint32_t id = g_evict_cursor++ % g_ntexs;
+        if (id && evict_candidate(&g_texs[id])) return id;
+    }
+    return 0;
+}
+
+// Width << 16 | height (0 for no such picture).
+uint32_t gfx_tex_size(uint32_t id) {
+    if (id >= g_ntexs || !g_texs[id].used) return 0;
+    GX2Surface* s = &g_texs[id].tex.surface;
+    return s->width > 0xffff || s->height > 0xffff ? 0 : s->width << 16 | s->height;
+}
+
+// Its pixels, for the game side to copy (rows `pitch` bytes apart), then gfx_tex_evict_end. NULL if it can't go.
+// (No GPU wait: it hasn't been drawn for many frames, and the GPU only ever read it.)
+const uint8_t* gfx_tex_evict_begin(uint32_t id, uint32_t* w, uint32_t* h, uint32_t* pitch) {
+    if (id >= g_ntexs || !evict_candidate(&g_texs[id])) return NULL;
+    GX2Surface* s = &g_texs[id].tex.surface;
+    *w = s->width;
+    *h = s->height;
+    *pitch = s->pitch * 4;
+    return (const uint8_t*)s->image;
+}
+
+void gfx_tex_evict_end(uint32_t id) {
+    if (id >= g_ntexs || !g_texs[id].used) return;
+    Tex* t = &g_texs[id];
+    defer_free(t->tex.surface.image);
+    t->tex.surface.image = NULL;
+    t->blank = 1;                    // (the game side uploads it again when it's next drawn)
+    t->retry_frame = g_frame_no + 1; // (not asked for again this frame)
+    t->mips_loaded = 0;
+}
+
 static void free_tex(Tex* t) {
     if (g_pack.busy && t->tex.surface.image && t->tex.surface.image == g_pack.src) g_pack.free_src = 1; // (the worker is reading it)
     else defer_free(t->tex.surface.image);
@@ -1705,7 +1770,6 @@ void gfx_c3d_draw(const uint32_t* w, uint32_t n) {
         const uint32_t* a = &w[ATTRS + i * 4];
         if (!a[0] || a[0] >= g_c3d_nbufs || !g_c3d_bufs[a[0]].used || pr->attr_loc[i] < 0) continue;
         C3dBuf* b = &g_c3d_bufs[a[0]];
-        b->drawn_frame = g_frame_no;
         GX2SetAttribBuffer(i, b->size, a[3], b->mem);
     }
     for (int i = 0; i < 8; i++) {
@@ -1747,7 +1811,6 @@ void gfx_c3d_draw(const uint32_t* w, uint32_t n) {
     GX2SetRasterizerClipControlEx(TRUE, TRUE, TRUE);
 
     C3dBuf* ibuf = &g_c3d_bufs[ib];
-    ibuf->drawn_frame = g_frame_no;
     GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, w[7], GX2_INDEX_TYPE_U16, ibuf->mem + w[6] * 2, 0, 1);
 
     // Back to what the 2D renderer and the TV/GamePad present expect (they share this context state).
@@ -1908,6 +1971,7 @@ void gfx_frame(uint32_t target, const uint32_t* c, uint32_t n) {
         // The GPU keeps drawn pixels in a cache and writes them out later: a picture updated right after being
         // drawn into, without waiting, came out with black blocks on the console (Moto X3M's backgrounds).
         t->drawn_epoch = g_epoch;
+        t->drawn_frame = g_frame_no;
     }
     begin_target(t);
     uint32_t i = 0;
@@ -1970,6 +2034,7 @@ void gfx_frame(uint32_t target, const uint32_t* c, uint32_t n) {
                 }
                 if (!tx) continue;
                 tx->drawn_epoch = g_epoch;
+                tx->drawn_frame = g_frame_no;
                 GX2SetPixelTexture(&tx->tex, s_tex);
                 GX2SetVertexUniformReg(u_uv0, 4, uv);
                 float uv1[4] = { f(uv[4]), f(uv[5]), 0, 0 };
@@ -2222,7 +2287,9 @@ void gfx_tex_copy(uint32_t dst, uint32_t src) {
     g_filter_state_set = 0;
     uint32_t w = d->tex.surface.width, h = d->tex.surface.height;
     d->drawn_epoch = g_epoch;
+    d->drawn_frame = g_frame_no;
     s->drawn_epoch = g_epoch;
+    s->drawn_frame = g_frame_no;
     filter_pass(d, &s->tex, NULL, 0, 0, (float)w, (float)h, 0, 0, zero, zero, zero, zero);
 }
 
@@ -2278,6 +2345,7 @@ int gfx_pb_run(uint32_t program, uint32_t target, const uint32_t* textures, cons
     }
     make_quad();
     t->drawn_epoch = g_epoch;
+    t->drawn_frame = g_frame_no;
     GX2SetContextState(g_ctx);
     GX2SetColorBuffer(&t->cb, GX2_RENDER_TARGET_0);
     GX2SetDepthBuffer(&t->db);
@@ -2379,7 +2447,9 @@ int gfx_filter(uint32_t kind, uint32_t src, uint32_t sx, uint32_t sy, uint32_t s
     Tex* s = &g_texs[src];
     Tex* d = &g_texs[dst];
     s->drawn_epoch = g_epoch;
+    s->drawn_frame = g_frame_no;
     d->drawn_epoch = g_epoch;
+    d->drawn_frame = g_frame_no;
     if (!tex_ok(s) || !target_ok_ex(d, 1) || !scratch_size(sw + 2, sh + 2)) return 0;
     Tex* a = &g_scratch[0];
     Tex* b = &g_scratch[1];

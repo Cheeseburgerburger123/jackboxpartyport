@@ -13,10 +13,17 @@ use std::sync::Mutex;
 
 /// Most kept for shapes and for pictures waiting for memory (they live in the game's memory meanwhile).
 const SHAPE_KEEP_MAX: usize = 16 << 20;
-const PICTURE_KEEP_MAX: usize = 32 << 20;
+/// (Raised from 32 MB: late in a Quiplash 3 game the 32 were full and 132 more pictures were lost. The game's memory
+/// had ~180 MB to spare, of its 752 MB.)
+const PICTURE_KEEP_MAX: usize = 96 << 20;
+/// Pictures are moved out of GPU memory (see evict_step) only while the game's memory stays below this, so it keeps
+/// room of its own below the host's 752 MB.
+const EVICT_MEMORY_LIMIT: usize = 680 << 20;
+/// Most moved out in a frame (copying costs a little time).
+const EVICT_BYTES_PER_FRAME: usize = 4 << 20;
 /// Tries a frame: each failed one costs little (the host gives up at once after its first failure in a frame).
 const SHAPE_TRIES_PER_FRAME: u32 = 64;
-const PICTURE_TRIES_PER_FRAME: u32 = 8;
+const PICTURE_TRIES_PER_FRAME: u32 = 12;
 
 static FRAME: AtomicU32 = AtomicU32::new(1);
 static SHAPE_TRIES: AtomicU32 = AtomicU32::new(0);
@@ -31,6 +38,7 @@ static SHAPES_BACK: AtomicU32 = AtomicU32::new(0);
 static SHAPES_LOST: AtomicU32 = AtomicU32::new(0);
 static PICTURES_BACK: AtomicU32 = AtomicU32::new(0);
 static PICTURES_LOST: AtomicU32 = AtomicU32::new(0);
+static PICTURES_MOVED_OUT: AtomicU32 = AtomicU32::new(0);
 
 /// Pictures waiting, by host texture id: their pixels (RGBA, rows w * 4 apart), width and height.
 static PICTURES: Mutex<Option<HashMap<u32, (Vec<u8>, u32, u32)>>> = Mutex::new(None);
@@ -46,18 +54,75 @@ pub fn next_frame() {
         let (sw, pw) = (SHAPES_WAITING.load(Ordering::Relaxed), PICTURES_WAITING.load(Ordering::Relaxed));
         let (sb, pb) = (SHAPES_BACK.load(Ordering::Relaxed), PICTURES_BACK.load(Ordering::Relaxed));
         let (sl, pl) = (SHAPES_LOST.load(Ordering::Relaxed), PICTURES_LOST.load(Ordering::Relaxed));
-        if sw + pw + sb + pb + sl + pl > 0 {
+        let po = PICTURES_MOVED_OUT.load(Ordering::Relaxed);
+        if sw + pw + sb + pb + sl + pl + po > 0 {
             host::log(
                 2,
                 &format!(
                     "  waiting for GPU memory: {sw} shape parts ({} KB kept), {pw} pictures ({} KB kept); \
                      brought back so far {sb} shape parts, {pb} pictures; not kept (limit reached) {sl} shape parts, \
-                     {pl} pictures",
+                     {pl} pictures; pictures moved out of GPU memory so far {po}",
                     SHAPE_KEPT_BYTES.load(Ordering::Relaxed) >> 10,
                     PICTURE_KEPT_BYTES.load(Ordering::Relaxed) >> 10
                 ),
             );
         }
+    }
+    evict_step();
+}
+
+/// The game's memory (wasm linear memory) in bytes.
+fn game_memory_bytes() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        core::arch::wasm32::memory_size::<0>() * 65536
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0
+    }
+}
+
+/// While GPU memory is short, moves pictures the game hasn't drawn for a while out of it: their pixels are kept
+/// here, with those waiting for memory, and uploaded again when the game next draws them (picture_drawn). Late in a
+/// Quiplash 3 game the GPU held the pictures of every round so far, and the credits got no memory at all.
+fn evict_step() {
+    let mut moved = 0usize;
+    while moved < EVICT_BYTES_PER_FRAME {
+        let id = unsafe { host::host_tex_evict_pick() };
+        if id == 0 {
+            return;
+        }
+        let size = unsafe { host::host_tex_size(id) };
+        let (w, h) = (size >> 16, size & 0xffff);
+        let bytes = (w * h * 4) as usize;
+        if bytes == 0
+            || PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + bytes > PICTURE_KEEP_MAX
+            || game_memory_bytes() + bytes > EVICT_MEMORY_LIMIT
+        {
+            return;
+        }
+        let mut pixels = Vec::new();
+        if pixels.try_reserve_exact(bytes).is_err() {
+            return;
+        }
+        pixels.resize(bytes, 0);
+        if unsafe { host::host_tex_evict(id, pixels.as_mut_ptr()) } == 0 {
+            return;
+        }
+        let mut map = PICTURES.lock().unwrap();
+        let old = map.get_or_insert_with(HashMap::new).insert(id, (pixels, w, h));
+        PICTURE_KEPT_BYTES.fetch_add(bytes, Ordering::Relaxed);
+        match old {
+            Some(old) => {
+                PICTURE_KEPT_BYTES.fetch_sub(old.0.len(), Ordering::Relaxed);
+            }
+            None => {
+                PICTURES_WAITING.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        PICTURES_MOVED_OUT.fetch_add(1, Ordering::Relaxed);
+        moved += bytes;
     }
 }
 
@@ -193,4 +258,23 @@ pub fn picture_drawn(id: u32) {
         PICTURE_KEPT_BYTES.fetch_sub(old.0.len(), Ordering::Relaxed);
         PICTURES_WAITING.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// Reads a picture whose pixels are kept here (moved out of GPU memory, or waiting for it) from the kept copy:
+/// the GPU has none. `out` gets w * h * 4 bytes, rows w * 4 apart. false if it isn't kept.
+pub fn read_kept(id: u32, x: u32, y: u32, w: u32, h: u32, out: &mut [u8]) -> bool {
+    if PICTURES_WAITING.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    let guard = PICTURES.lock().unwrap();
+    let Some((rgba, pw, ph)) = guard.as_ref().and_then(|m| m.get(&id)) else { return false };
+    if x + w > *pw || y + h > *ph || out.len() < (w * h * 4) as usize {
+        return false;
+    }
+    for row in 0..h as usize {
+        let from = ((y as usize + row) * *pw as usize + x as usize) * 4;
+        let to = row * w as usize * 4;
+        out[to..to + w as usize * 4].copy_from_slice(&rgba[from..from + w as usize * 4]);
+    }
+    true
 }

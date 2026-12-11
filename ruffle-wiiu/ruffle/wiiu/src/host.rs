@@ -17,6 +17,14 @@ unsafe extern "C" {
     /// 1 while texture `id` has no memory, or got it back after its pixels were lost (they must be uploaded again).
     /// Asks the host for the memory again first.
     pub fn host_tex_blank(id: u32) -> u32;
+    /// A picture to move out of GPU memory now (0: none, or memory isn't short): one made from the game's pixels
+    /// that hasn't been drawn for a while.
+    pub fn host_tex_evict_pick() -> u32;
+    /// Width << 16 | height of texture `id` (0 if there's none).
+    pub fn host_tex_size(id: u32) -> u32;
+    /// Copies texture `id`'s pixels into `out` (w * h * 4, premultiplied RGBA8) and frees its GPU memory; it's blank
+    /// from then on (host_tex_blank) until uploaded again. 0 if it couldn't be moved out.
+    pub fn host_tex_evict(id: u32, out: *mut u8) -> u32;
     /// Reads `w`x`h` premultiplied RGBA8 from texture `id` at (x, y) into `out` (stride w*4).
     pub fn host_tex_read(id: u32, x: u32, y: u32, w: u32, h: u32, out: *mut u8);
     /// Runs a filter on the GPU (see filters::gpu_params): texels (sx, sy, sw, sh) of `src` into `dst` at

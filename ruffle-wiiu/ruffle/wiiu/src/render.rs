@@ -189,7 +189,9 @@ fn gradient_ramp(gradient: &TessGradient) -> Texture {
 
 fn read_texture(id: u32, x: u32, y: u32, w: u32, h: u32) -> filters::Image {
     let mut px = vec![0u8; (w * h * 4) as usize];
-    unsafe { host::host_tex_read(id, x, y, w, h, px.as_mut_ptr()) }
+    if !retry::read_kept(id, x, y, w, h, &mut px) {
+        unsafe { host::host_tex_read(id, x, y, w, h, px.as_mut_ptr()) }
+    }
     filters::Image {
         w: w as usize,
         h: h as usize,
@@ -652,6 +654,7 @@ impl RenderBackend for HostRenderer {
         }
         let (dx, dy) = dest_point;
         if let Some((kind, p)) = filters::gpu_params(&filter) {
+            retry::picture_drawn(src.id); // (moved out of GPU memory: back in first)
             let done = unsafe {
                 host::host_filter(kind, src.id, sx, sy, sw, sh, dst.id, dx, dy, p.as_ptr(), p.len() as u32)
             };
@@ -796,6 +799,14 @@ impl RenderBackend for HostRenderer {
         retry::picture_forget(texture.id); // (the kept pixels are out of date now)
         let (bitmap, w, _) = self.upload(bitmap);
         let mut region = region;
+        // A picture with no pixels on the GPU (moved out of GPU memory, or it got none): the whole of it goes up, not
+        // just the part that changed, and if there's still no memory it's kept to try again.
+        let blank = unsafe { host::host_tex_blank(texture.id) } != 0
+            && w == texture.width
+            && bitmap.height() == texture.height;
+        if blank {
+            region = PixelRegion::for_region(0, 0, w, bitmap.height());
+        }
         region.clamp(texture.width.min(w), texture.height.min(bitmap.height()));
         if region.width() == 0 || region.height() == 0 {
             return Ok(());
@@ -812,6 +823,9 @@ impl RenderBackend for HostRenderer {
                 bitmap.data()[offset..].as_ptr(),
                 w * 4,
             )
+        }
+        if blank {
+            retry::picture_uploaded(texture.id, bitmap.data(), w, bitmap.height());
         }
         Ok(())
     }

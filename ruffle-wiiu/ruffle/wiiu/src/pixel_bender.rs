@@ -340,6 +340,7 @@ pub fn run(
                 textures[slot] = match texture {
                     Some(ImageInputTexture::Bitmap(handle)) => {
                         let id = as_texture(handle).id;
+                        crate::retry::picture_drawn(id); // (moved out of GPU memory: back in first)
                         if id == target {
                             // The target can't be read while being drawn into.
                             let t = as_texture(handle);

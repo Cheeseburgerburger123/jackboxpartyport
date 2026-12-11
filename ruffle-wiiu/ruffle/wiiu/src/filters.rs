@@ -190,7 +190,9 @@ fn displace(img: &mut Image, f: &ruffle_render::filters::DisplacementMapFilter) 
     let map = crate::render::as_texture(map_handle);
     let (mw, mh) = (map.width as i32, map.height as i32);
     let mut map_px = vec![0u8; (mw * mh * 4) as usize];
-    unsafe { crate::host::host_tex_read(map.id, 0, 0, mw as u32, mh as u32, map_px.as_mut_ptr()) }
+    if !crate::retry::read_kept(map.id, 0, 0, mw as u32, mh as u32, &mut map_px) {
+        unsafe { crate::host::host_tex_read(map.id, 0, 0, mw as u32, mh as u32, map_px.as_mut_ptr()) }
+    }
     let component = |p: &[u8], which: u8| -> f32 {
         match which {
             1 => p[0] as f32,

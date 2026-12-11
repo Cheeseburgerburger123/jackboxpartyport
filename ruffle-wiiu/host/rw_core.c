@@ -172,6 +172,7 @@ u32 w2c_rw_host_tex_create(struct w2c_rw* rw, u32 w, u32 h, u32 rgba, u32 stride
         for (u32 row = 0; row < ch; row++) copy_out(d + (size_t)row * pitch, rgba + row * stride, cw * 4);
         gfx_tex_update_end(id, 0, ch);
     }
+    if (id) gfx_tex_set_evictable(id); // (the game side has its pixels: see gfx_tex_evict_pick)
     return id; // (no GPU memory: a blank texture of the right size, or texture 0 if there's no room for that either)
 #else
     uint8_t* p = pixels_out(rgba, w, h, stride);
@@ -296,6 +297,21 @@ void w2c_rw_host_fill_words(struct w2c_rw* rw, u32 addr, u32 count, u32 value) {
 
 void w2c_rw_host_tex_free(struct w2c_rw* rw, u32 id) { (void)rw; gfx_tex_free(id); }
 u32 w2c_rw_host_tex_blank(struct w2c_rw* rw, u32 id) { (void)rw; return gfx_tex_blank(id); }
+
+u32 w2c_rw_host_tex_evict_pick(struct w2c_rw* rw) { (void)rw; return gfx_tex_evict_pick(); }
+
+u32 w2c_rw_host_tex_size(struct w2c_rw* rw, u32 id) { (void)rw; return gfx_tex_size(id); }
+
+// Copies a picture's pixels into `out` (w * h * 4, rows w * 4 apart) and frees its GPU memory. 0 if it can't go.
+u32 w2c_rw_host_tex_evict(struct w2c_rw* rw, u32 id, u32 out) {
+    (void)rw;
+    uint32_t w = 0, h = 0, pitch = 0;
+    const uint8_t* img = gfx_tex_evict_begin(id, &w, &h, &pitch);
+    if (!img || !in_bounds(out, w * h * 4)) return 0;
+    for (uint32_t row = 0; row < h; row++) copy_in(out + row * w * 4, img + (size_t)row * pitch, w * 4);
+    gfx_tex_evict_end(id);
+    return 1;
+}
 
 u32 w2c_rw_host_h264_open(struct w2c_rw* rw, u32 w, u32 h) {
     (void)rw;

@@ -41,6 +41,12 @@ void perlin_job_free(PerlinJob* job);
 void gfx_tex_mip(uint32_t id, uint32_t level, uint32_t w, uint32_t h, const uint8_t* rgba, uint32_t stride);
 void gfx_tex_free(uint32_t id);
 uint32_t gfx_tex_blank(uint32_t id); // pixels lost for want of GPU memory: upload them again
+// Moving pictures out of GPU memory while it's short (the game side keeps their pixels; see gfx_tex_evict_pick).
+void gfx_tex_set_evictable(uint32_t id);
+uint32_t gfx_tex_evict_pick(void);
+uint32_t gfx_tex_size(uint32_t id);
+const uint8_t* gfx_tex_evict_begin(uint32_t id, uint32_t* w, uint32_t* h, uint32_t* pitch);
+void gfx_tex_evict_end(uint32_t id);
 void gfx_tex_read(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t* out);
 // Runs a command list into the screen (target 0) or a texture.
 void gfx_frame(uint32_t target, const uint32_t* cmds, uint32_t n);

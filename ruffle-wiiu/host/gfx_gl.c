@@ -282,6 +282,28 @@ uint32_t gfx_tex_blank(uint32_t id) {
     return 0;
 }
 
+void gfx_tex_set_evictable(uint32_t id) {
+    (void)id;
+}
+
+uint32_t gfx_tex_evict_pick(void) {
+    return 0;
+}
+
+uint32_t gfx_tex_size(uint32_t id) {
+    (void)id;
+    return 0;
+}
+
+const uint8_t* gfx_tex_evict_begin(uint32_t id, uint32_t* w, uint32_t* h, uint32_t* pitch) {
+    (void)id; (void)w; (void)h; (void)pitch;
+    return NULL;
+}
+
+void gfx_tex_evict_end(uint32_t id) {
+    (void)id;
+}
+
 void gfx_tex_read(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t* out) {
     if (id >= g_ntexs || !g_texs[id].used) {
         memset(out, 0, (size_t)w * h * 4);
