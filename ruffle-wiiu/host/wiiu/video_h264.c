@@ -292,7 +292,7 @@ int gfx_h264_decode(uint32_t id, uint32_t tex, const uint8_t* data, uint32_t len
     d->out = NULL;
     OSTime t0 = OSGetSystemTime();
     H264Error e = run_decode(d, len);
-    if (e != H264_ERROR_OK && (e & 0xffff0000u) == H264_ERROR_GENERIC) {
+    if (e != H264_ERROR_OK) { // (any error: a stream the decoder refuses otherwise only shows as black)
         static int reported;
         if (reported++ < 5) {
             char m[80];
