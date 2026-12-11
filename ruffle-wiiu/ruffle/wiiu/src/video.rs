@@ -19,6 +19,9 @@ struct H264Stream {
     /// game lets go of it too; made again if the stream is decoded after all.
     bitmap: Option<BitmapHandle>,
     size: (u32, u32),
+    /// The H.264 level the stream says it needs (10 = 1.0, 31 = 3.1), 0 until its configuration comes; the decoder
+    /// is opened for at least that.
+    level: u32,
     /// How many bytes hold each unit's length (set by the configuration data).
     length_size: usize,
     /// The stream's parameter sets, to send again if the decoder has to be opened again.
@@ -53,6 +56,17 @@ pub struct HostVideoBackend {
     clock: u64,
 }
 
+/// The level the host opens a decoder for from the picture size alone (as level_for in host/wiiu/video_h264.c).
+fn level_for(w: u32, h: u32) -> u32 {
+    let mbs = w.div_ceil(16) * h.div_ceil(16);
+    match mbs {
+        0..=1620 => 30,
+        1621..=3600 => 31,
+        3601..=5120 => 32,
+        _ => 42,
+    }
+}
+
 impl HostVideoBackend {
     pub fn new() -> Self {
         Self { software: SoftwareVideoBackend::new(), streams: SlotMap::with_key(), clock: 0 }
@@ -73,12 +87,12 @@ impl HostVideoBackend {
         true
     }
 
-    fn open_decoder(&mut self, w: u32, h: u32) -> u32 {
+    fn open_decoder(&mut self, w: u32, h: u32, level: u32) -> u32 {
         while self.live_decoders().count() >= MAX_LIVE_DECODERS {
             self.close_oldest_decoder();
         }
         loop {
-            let decoder = unsafe { host::host_h264_open(w, h) };
+            let decoder = unsafe { host::host_h264_open(w & 0xffff | level.min(0xffff) << 16, h) };
             if decoder != 0 || !self.close_oldest_decoder() {
                 return decoder;
             }
@@ -131,7 +145,7 @@ impl VideoBackend for HostVideoBackend {
     ) -> Result<VideoStreamHandle, Error> {
         let stream = if codec == VideoCodec::H264 {
             let (w, h) = (size.0.max(1) as u32, size.1.max(1) as u32);
-            let decoder = self.open_decoder(w, h);
+            let decoder = self.open_decoder(w, h, 0);
             if decoder == 0 {
                 return Err(Error::UnsupportedCodec(codec));
             }
@@ -140,6 +154,7 @@ impl VideoBackend for HostVideoBackend {
                 decoder,
                 bitmap: Some(BitmapHandle(Arc::new(Texture::new_empty(w, h)))),
                 size: (w, h),
+                level: 0,
                 length_size: 0,
                 sets: Vec::new(),
                 parameters: Vec::new(),
@@ -167,6 +182,17 @@ impl VideoBackend for HostVideoBackend {
                     return Ok(());
                 }
                 s.length_size = (c[4] & 3) as usize + 1;
+                // The level the stream asks for: a decoder opened for less gives no pictures, so it's opened again
+                // (when the next frame is decoded).
+                let level = c[3] as u32;
+                if level > s.level {
+                    let had = s.level.max(level_for(s.size.0, s.size.1));
+                    s.level = level;
+                    if s.decoder != 0 && level > had {
+                        unsafe { host::host_h264_close(s.decoder) }
+                        s.decoder = 0;
+                    }
+                }
                 s.sets.clear();
                 s.parameters.clear();
                 let mut at = 5;
@@ -219,7 +245,8 @@ impl VideoBackend for HostVideoBackend {
             && s.decoder == 0
         {
             let (w, h) = s.size;
-            let decoder = self.open_decoder(w, h);
+            let level = s.level;
+            let decoder = self.open_decoder(w, h, level);
             if let Some(Stream::H264(s)) = self.streams.get_mut(stream) {
                 s.decoder = decoder;
             }

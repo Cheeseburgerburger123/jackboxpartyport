@@ -183,7 +183,10 @@ void gfx_h264_reset(void) {
     for (int i = 0; i < MAX_DECODERS; i++) close_decoder(&g_dec[i]);
 }
 
+// w's top 16 bits: the level the stream itself asks for (0: none given), when it's above what its size needs.
 uint32_t gfx_h264_open(uint32_t w, uint32_t h) {
+    int asked = (int)(w >> 16);
+    w &= 0xffffu;
     uint32_t id = 0;
     if (g_decoder_stuck) return 0;
     for (uint32_t i = 0; i < MAX_DECODERS; i++)
@@ -197,6 +200,9 @@ uint32_t gfx_h264_open(uint32_t w, uint32_t h) {
     // (Level 4.2 covers 1080p. The memory comes from malloc: the system heap has little left, and the console
     // ran out there on a 256x192 video.)
     int level = level_for(w, h);
+    // A stream marked with a higher level than its size needs gave no pictures at all on a decoder opened for the
+    // lower one (a 640x360 video marked 3.1 stayed black). (Capped at 4.2: above that the memory asked is too much.)
+    if (asked > level) level = asked > 42 ? 42 : asked;
     H264Error e = H264DECMemoryRequirement(100, level, (int32_t)aw, (int32_t)ah, &size);
     char m[120];
     if (e != H264_ERROR_OK || !size) {
