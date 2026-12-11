@@ -6,6 +6,12 @@
 #include "ui.h"
 #include "../rw_core.h"
 #include "font_chewy.h"
+#if __has_include("build_id.h") // (written by the CI workflow: which commit and run this is)
+#include "build_id.h"
+#endif
+#ifndef BUILD_ID
+#define BUILD_ID "local"
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1742,14 +1748,15 @@ void ui_draw_settings(uint8_t* canvas, const char* const* labels, const char* co
 }
 
 static void draw_settings_page(const char* const* labels, const char* const* values, int n, int sel) {
-    int h = 100 + n * SP_ROW_H + 70;
+    int h = 100 + n * SP_ROW_H + 100;
     panel(SP_X, SP_Y, SP_W, h, "Settings");
     for (int i = 0; i < n; i++) {
         g_row_shown[i] = 0; // the page was just cleared
         row_paint(labels, values, i, sel);
     }
     g_rows_on_page = n;
-    ftext_c(SP_X + SP_W / 2, SP_Y + h - 62, "up/down choose   left/right or A change   B back", 30, LINK_BLUE, NO_LINE, 2);
+    ftext_c(SP_X + SP_W / 2, SP_Y + h - 92, "up/down choose   left/right or A change   B back", 30, LINK_BLUE, NO_LINE, 2);
+    ftext_c(SP_X + SP_W / 2, SP_Y + h - 50, "build " BUILD_ID, 26, WHITE, NO_LINE, 2);
 }
 
 void ui_draw_credits(uint8_t* canvas, float t) {
