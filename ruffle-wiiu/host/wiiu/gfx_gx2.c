@@ -799,8 +799,15 @@ static int pack_candidate(const Tex* t) {
 }
 
 // Once a frame: takes the worker's finished picture and hands it the next one.
+// Off: on the console (run #45) things went wrong as soon as the first pictures were stored compressed. Each frame
+// then waited ~150 ms for the GPU, loading Quiplash 3 took twice as long, video conversion slowed to ~280 ms a picture
+// and the console froze. Most likely the GPU doesn't take BC3 in GX2_TILE_MODE_LINEAR_ALIGNED; a tiled surface
+// (filled by GX2CopySurface from a linear one) would be the next thing to try.
+#define PACK_ENABLED 0
+
 static void pack_step(void) {
     pack_finish();
+    if (!PACK_ENABLED) return;
     if (g_pack.busy || g_gpu_lost || g_gpu_bytes < PACK_ABOVE || !g_ntexs) return;
     for (uint32_t n = 0; n < 256; n++) {
         uint32_t id = g_pack_cursor++ % g_ntexs;
