@@ -1,0 +1,822 @@
+// The GamePad's own screen while a Jackbox game runs (gamepad.h): the game's art under buttons for its settings.
+//
+// Settings go through the game's own SettingsManager (rw_core_setting), so a change is saved and the game hears of it
+// as it would from its own settings menu.
+//
+// The art: a background video (.flv) and a logo (.png / .jpg) for the game being played. gamepad.txt in the game's
+// folder (next to its .swf) can name them, one section per game of the pack ("menu" for the pack's own menu):
+//
+//     [quiplash3]
+//     video = games/quiplash3/<wherever it is>/quiplash3_bg_lobby.flv
+//     logo = gamepad/quiplash3_logo.png
+//     title = Quiplash 3
+//
+// Without it, the game's folder is searched for a video with "bg_lobby" in its name (then "lobby", then "bg") and a
+// picture with "logo" in its name. Paths are from the game's folder.
+//
+// The video is decoded by the console's H.264 decoder like the game's, at half size and 15 pictures a second, and
+// only while the game can spare it: memory (the decoder takes ~13 MB of the heap) and time (the game's logic under
+// 18 ms a frame). Otherwise the screen shows whatever video the game itself is playing, or the last picture.
+#include "gamepad.h"
+#include "gfx_gx2.h"
+#include "ui.h"
+#include "../rw_core.h"
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <malloc.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_NO_HDR
+#define STBI_NO_LINEAR
+#define STBI_NO_THREAD_LOCALS
+#include "stb_image.h"
+
+#define SD "fs:/vol/external01"
+#define PW 854
+#define PH 480
+#define LOGO_MAX_W 540
+#define LOGO_MAX_H 126
+
+static void logf_pad(int level, const char* fmt, ...) {
+    char m[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(m, sizeof(m), fmt, ap);
+    va_end(ap);
+    plat_log(level, m);
+}
+
+static uint32_t ms_since(OSTime t) {
+    return (uint32_t)OSTicksToMilliseconds(OSGetSystemTime() - t);
+}
+
+// ---------------------------------------------------------------- state
+
+static int g_on;
+static int g_jackbox;     // the game has Jackbox settings
+static int g_mirror = 1;  // the GamePad shows the game (until settings are found, or when chosen)
+static int g_chose_mirror;
+static char g_folder[300]; // the game's folder (SD path, no slash at the end)
+static char g_title[64];   // the game's name (the pack's, until one of its games starts)
+static uint8_t* g_canvas;
+static uint32_t g_drawn_key;
+static int g_overlay_shown;
+
+static const char* const VOL_NAME[UI_PAD_VOLS] = { "Volume", "VolumeMusic", "VolumeSfx", "VolumeHost" };
+static const char* const VOL_LABEL[UI_PAD_VOLS] = { "Volume", "Music", "Effects", "Host" };
+static const char* const SW_NAME[UI_PAD_SWITCHES] = { "FamilyFriendly", "ExtendedTimers", "HideRoomCode", "AudienceOn",
+                                                      "Subtitles" };
+static const char* const SW_LABEL[UI_PAD_SWITCHES] = { "Family friendly", "Extended timers", "Hide room code", "Audience",
+                                                       "Subtitles" };
+static int g_vol[UI_PAD_VOLS], g_sw[UI_PAD_SWITCHES];
+static OSTime g_polled;
+static int g_polls;
+
+static int g_touching, g_touch_ours, g_press_start = -1, g_pressed = -1;
+static const char* g_toast;
+static OSTime g_toast_at;
+
+// The game being played (from the files it opens) and its art.
+static uint32_t g_hint_serial = 0xffffffffu;
+static char g_game[64];
+static uint8_t* g_logo;
+static int g_logo_w, g_logo_h;
+static char g_video[400];
+
+// ---------------------------------------------------------------- art: found by a thread of its own
+
+typedef struct {
+    char folder[300], game[64];
+    char video[400], title[64];
+    uint8_t* logo;
+    int logo_w, logo_h;
+} ArtJob;
+
+static ArtJob g_job;
+static volatile int g_job_state; // 0 idle, 1 asked, 2 done (main takes the result)
+static uint32_t g_job_for;       // the hint serial it was asked for
+static OSThread g_art_thread __attribute__((aligned(16)));
+static uint8_t g_art_stack[128 * 1024] __attribute__((aligned(16)));
+static int g_art_started;
+
+static int ends_with(const char* s, const char* ext) {
+    size_t n = strlen(s), e = strlen(ext);
+    return n >= e && !strcasecmp(s + n - e, ext);
+}
+
+static int has_word(const char* s, const char* w) {
+    size_t n = strlen(w);
+    for (; *s; s++)
+        if (!strncasecmp(s, w, n)) return 1;
+    return 0;
+}
+
+typedef struct {
+    char video[400];
+    int video_rank; // 1 best (bg_lobby) .. 3, 0 none
+    char logo[400];
+    int visited;
+} Found;
+
+static void search(const char* dir, const char* rel, int depth, int skip_games, Found* f) {
+    DIR* d = opendir(dir);
+    if (!d) return;
+    struct dirent* e;
+    while ((e = readdir(d)) && f->visited < 30000 && !(f->video_rank == 1 && f->logo[0])) {
+        f->visited++;
+        if (e->d_name[0] == '.') continue;
+        char full[400], r[400];
+        snprintf(full, sizeof(full), "%s/%s", dir, e->d_name);
+        snprintf(r, sizeof(r), "%s%s%s", rel, rel[0] ? "/" : "", e->d_name);
+        int is_dir = 0;
+        if (e->d_type == DT_DIR) is_dir = 1;
+        else if (e->d_type == DT_UNKNOWN) {
+            struct stat st;
+            is_dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
+        }
+        if (is_dir) {
+            if (depth > 0 && !(skip_games && !rel[0] && !strcasecmp(e->d_name, "games"))) search(full, r, depth - 1, 0, f);
+            continue;
+        }
+        if (ends_with(e->d_name, ".flv")) {
+            int rank = has_word(e->d_name, "bg_lobby") ? 1 : has_word(e->d_name, "lobby") ? 2 : has_word(e->d_name, "bg") ? 3 : 0;
+            if (rank && (!f->video_rank || rank < f->video_rank)) {
+                f->video_rank = rank;
+                snprintf(f->video, sizeof(f->video), "%s", r);
+            }
+        } else if (!f->logo[0] && has_word(e->d_name, "logo") && (ends_with(e->d_name, ".png") || ends_with(e->d_name, ".jpg"))) {
+            snprintf(f->logo, sizeof(f->logo), "%s", r);
+        }
+    }
+    closedir(d);
+}
+
+static void trim(char* s) {
+    char* p = s;
+    while (*p && isspace((unsigned char)*p)) p++;
+    memmove(s, p, strlen(p) + 1);
+    size_t n = strlen(s);
+    while (n && isspace((unsigned char)s[n - 1])) s[--n] = 0;
+}
+
+// gamepad.txt's lines for this game (section "menu" for the pack's menu).
+static void read_config(ArtJob* j, char* logo, size_t logo_n) {
+    char path[400];
+    snprintf(path, sizeof(path), "%s/gamepad.txt", j->folder);
+    FILE* f = fopen(path, "r");
+    if (!f) return;
+    const char* want = j->game[0] ? j->game : "menu";
+    char line[512];
+    int in = 0;
+    while (fgets(line, sizeof(line), f)) {
+        trim(line);
+        if (!line[0] || line[0] == '#' || line[0] == ';') continue;
+        if (line[0] == '[') {
+            char* end = strchr(line, ']');
+            if (end) *end = 0;
+            trim(line + 1);
+            in = !strcasecmp(line + 1, want);
+            continue;
+        }
+        char* eq = strchr(line, '=');
+        if (!in || !eq) continue;
+        *eq = 0;
+        char* key = line;
+        char* val = eq + 1;
+        trim(key);
+        trim(val);
+        if (!strcasecmp(key, "video")) snprintf(j->video, sizeof(j->video), "%s", val);
+        else if (!strcasecmp(key, "logo")) snprintf(logo, logo_n, "%s", val);
+        else if (!strcasecmp(key, "title")) snprintf(j->title, sizeof(j->title), "%s", val);
+    }
+    fclose(f);
+}
+
+// Shrunk to fit LOGO_MAX_W x LOGO_MAX_H (averaging, by alpha).
+static uint8_t* fit_logo(uint8_t* px, int w, int h, int* ow, int* oh) {
+    float s = fminf((float)LOGO_MAX_W / (float)w, (float)LOGO_MAX_H / (float)h);
+    if (s >= 1.0f) {
+        *ow = w;
+        *oh = h;
+        return px;
+    }
+    int dw = (int)((float)w * s), dh = (int)((float)h * s);
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    uint8_t* out = (uint8_t*)malloc((size_t)dw * dh * 4);
+    if (!out) return NULL;
+    for (int y = 0; y < dh; y++) {
+        int y0 = y * h / dh, y1 = (y + 1) * h / dh;
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < dw; x++) {
+            int x0 = x * w / dw, x1 = (x + 1) * w / dw;
+            if (x1 <= x0) x1 = x0 + 1;
+            uint32_t r = 0, g = 0, b = 0, a = 0, n = 0;
+            for (int yy = y0; yy < y1; yy++)
+                for (int xx = x0; xx < x1; xx++) {
+                    const uint8_t* p = px + ((size_t)yy * w + xx) * 4;
+                    r += p[0] * p[3];
+                    g += p[1] * p[3];
+                    b += p[2] * p[3];
+                    a += p[3];
+                    n++;
+                }
+            uint8_t* o = out + ((size_t)y * dw + x) * 4;
+            o[0] = (uint8_t)(a ? r / a : 0);
+            o[1] = (uint8_t)(a ? g / a : 0);
+            o[2] = (uint8_t)(a ? b / a : 0);
+            o[3] = (uint8_t)(a / n);
+        }
+    }
+    *ow = dw;
+    *oh = dh;
+    return out;
+}
+
+static void find_art(ArtJob* j) {
+    char logo[400] = "";
+    j->video[0] = 0;
+    j->title[0] = 0;
+    j->logo = NULL;
+    read_config(j, logo, sizeof(logo));
+    if (!j->video[0] || !logo[0]) {
+        Found f;
+        memset(&f, 0, sizeof(f));
+        char dir[400], rel[100];
+        if (j->game[0]) {
+            snprintf(dir, sizeof(dir), "%s/games/%s", j->folder, j->game);
+            snprintf(rel, sizeof(rel), "games/%s", j->game);
+        } else {
+            snprintf(dir, sizeof(dir), "%s", j->folder);
+            rel[0] = 0;
+        }
+        search(dir, rel, 6, !j->game[0], &f);
+        if (!j->video[0] && f.video[0]) {
+            snprintf(j->video, sizeof(j->video), "%s", f.video);
+            logf_pad(2, "GamePad: background video for %s: %s (found by its name; gamepad.txt can name another)",
+                     j->game[0] ? j->game : "the menu", f.video);
+        }
+        if (!logo[0] && f.logo[0]) snprintf(logo, sizeof(logo), "%s", f.logo);
+    }
+    if (logo[0]) {
+        char full[700];
+        snprintf(full, sizeof(full), "%s/%s", j->folder, logo);
+        int w = 0, h = 0, n = 0;
+        uint8_t* px = stbi_load(full, &w, &h, &n, 4);
+        if (px) {
+            uint8_t* fit = fit_logo(px, w, h, &j->logo_w, &j->logo_h);
+            if (fit != px) stbi_image_free(px);
+            j->logo = fit;
+        } else {
+            logf_pad(1, "GamePad: couldn't load the logo %s (%s)", logo, stbi_failure_reason());
+        }
+    }
+}
+
+static int art_main(int argc, const char** argv) {
+    (void)argc;
+    (void)argv;
+    for (;;) {
+        if (g_job_state != 1) {
+            OSSleepTicks(OSMillisecondsToTicks(50));
+            continue;
+        }
+        find_art(&g_job);
+        __sync_synchronize();
+        g_job_state = 2;
+    }
+    return 0;
+}
+
+static void ask_art(void) {
+    if (!g_art_started) {
+        if (!OSCreateThread(&g_art_thread, art_main, 0, NULL, g_art_stack + sizeof(g_art_stack), sizeof(g_art_stack), 25,
+                            OS_THREAD_ATTRIB_AFFINITY_CPU0 | OS_THREAD_ATTRIB_DETACHED))
+            return;
+        OSResumeThread(&g_art_thread);
+        g_art_started = 1;
+    }
+    snprintf(g_job.folder, sizeof(g_job.folder), "%s", g_folder);
+    snprintf(g_job.game, sizeof(g_job.game), "%s", g_game);
+    g_job_for = g_hint_serial;
+    __sync_synchronize();
+    g_job_state = 1;
+}
+
+// ---------------------------------------------------------------- the background video (FLV, H.264)
+
+typedef struct {
+    FILE* f;
+    long data_at;
+    int w, h, level, length_size;
+    uint8_t sets[1024];
+    uint32_t sets_len;
+    uint32_t dec, tex, tex_serial;
+    int has_picture;
+    uint8_t* buf;
+    uint32_t buf_cap, len, ts, last_ts, loop_ts;
+    int key, have, need_key, broken, empty_loops;
+    uint8_t* annex;
+    uint32_t annex_cap;
+    OSTime clock0;
+    int clock_set;
+    uint32_t decoded;
+    // when it may run
+    OSTime allowed_since, denied_since, retry_at;
+    int allowed;
+} Flv;
+
+static Flv g_v;
+
+static uint32_t be(const uint8_t* p, int n) {
+    uint32_t v = 0;
+    for (int i = 0; i < n; i++) v = v << 8 | p[i];
+    return v;
+}
+
+static int grow(uint8_t** buf, uint32_t* cap, uint32_t need) {
+    if (need <= *cap) return 1;
+    uint32_t n = (need + 65535) & ~65535u;
+    uint8_t* b = (uint8_t*)realloc(*buf, n);
+    if (!b) return 0;
+    *buf = b;
+    *cap = n;
+    return 1;
+}
+
+static void parse_config(Flv* v, const uint8_t* c, uint32_t n) {
+    if (n < 7) return;
+    v->level = c[3];
+    v->length_size = (c[4] & 3) + 1;
+    uint32_t at = 5, len = 0;
+    v->sets_len = 0;
+    for (int kind = 0; kind < 2; kind++) {
+        if (at >= n) return;
+        int count = kind ? c[at] : (c[at] & 31);
+        at++;
+        for (int i = 0; i < count && at + 2 <= n; i++) {
+            len = be(c + at, 2);
+            at += 2;
+            if (at + len > n || v->sets_len + len + 4 > sizeof(v->sets)) return;
+            memcpy(v->sets + v->sets_len, "\0\0\0\1", 4);
+            memcpy(v->sets + v->sets_len + 4, c + at, len);
+            v->sets_len += len + 4;
+            at += len;
+        }
+    }
+}
+
+static double meta_number(const uint8_t* d, uint32_t n, const char* key) {
+    size_t k = strlen(key);
+    for (uint32_t i = 0; i + 2 + k + 9 <= n; i++) {
+        if (be(d + i, 2) == k && !memcmp(d + i + 2, key, k) && d[i + 2 + k] == 0) {
+            uint64_t bits = (uint64_t)be(d + i + 3 + k, 4) << 32 | be(d + i + 7 + k, 4);
+            double v;
+            memcpy(&v, &bits, sizeof(v));
+            return v;
+        }
+    }
+    return 0;
+}
+
+static void flv_close(Flv* v) {
+    if (v->dec) gfx_h264_close(v->dec);
+    if (v->tex) gfx_tex_free(v->tex);
+    if (v->f) fclose(v->f);
+    free(v->buf);
+    free(v->annex);
+    memset(v, 0, sizeof(*v));
+}
+
+// Opens the file and reads its size and H.264 setup (no decoder yet).
+static int flv_open(Flv* v, const char* path) {
+    memset(v, 0, sizeof(*v));
+    v->f = fopen(path, "rb");
+    if (!v->f) {
+        logf_pad(1, "GamePad: couldn't open the background video %s", path);
+        return 0;
+    }
+    uint8_t h[11];
+    if (fread(h, 1, 9, v->f) != 9 || memcmp(h, "FLV", 3)) {
+        logf_pad(1, "GamePad: %s isn't an FLV video", path);
+        flv_close(v);
+        return 0;
+    }
+    v->data_at = (long)be(h + 5, 4) + 4;
+    fseek(v->f, v->data_at, SEEK_SET);
+    for (int i = 0; i < 64 && !v->sets_len; i++) {
+        if (fread(h, 1, 11, v->f) != 11) break;
+        uint32_t size = be(h + 1, 3);
+        if (size > (8u << 20) || !grow(&v->buf, &v->buf_cap, size)) break;
+        if (fread(v->buf, 1, size, v->f) != size) break;
+        fseek(v->f, 4, SEEK_CUR);
+        if (h[0] == 18) {
+            v->w = (int)meta_number(v->buf, size, "width");
+            v->h = (int)meta_number(v->buf, size, "height");
+        } else if (h[0] == 9 && size > 5 && (v->buf[0] & 15) == 7 && v->buf[1] == 0) {
+            parse_config(v, v->buf + 5, size - 5);
+        }
+    }
+    if (!v->sets_len || v->w <= 0 || v->h <= 0 || v->w > 1920 || v->h > 1088) {
+        logf_pad(1, "GamePad: %s: no H.264 video found (or no size: %dx%d)", path, v->w, v->h);
+        flv_close(v);
+        return 0;
+    }
+    fseek(v->f, v->data_at, SEEK_SET);
+    v->need_key = 1;
+    logf_pad(2, "GamePad: background video %dx%d", v->w, v->h);
+    return 1;
+}
+
+// The next picture's tag into v->buf (from the start again at the end).
+static int flv_next(Flv* v) {
+    uint8_t h[11];
+    for (int guard = 0; guard < 100000; guard++) {
+        if (fread(h, 1, 11, v->f) != 11) {
+            if (++v->empty_loops > 2) { // a whole pass without a picture
+                v->broken = 1;
+                return 0;
+            }
+            clearerr(v->f);
+            fseek(v->f, v->data_at, SEEK_SET);
+            v->loop_ts = v->last_ts + 33;
+            continue;
+        }
+        uint32_t size = be(h + 1, 3), ts = be(h + 4, 3) | (uint32_t)h[7] << 24;
+        if (size > (8u << 20) || !grow(&v->buf, &v->buf_cap, size) || fread(v->buf, 1, size, v->f) != size) {
+            v->broken = 1;
+            return 0;
+        }
+        fseek(v->f, 4, SEEK_CUR);
+        if (h[0] != 9 || size < 6 || (v->buf[0] & 15) != 7) continue;
+        if (v->buf[1] == 0) {
+            parse_config(v, v->buf + 5, size - 5);
+            continue;
+        }
+        if (v->buf[1] != 1) continue;
+        v->key = (v->buf[0] >> 4) == 1;
+        if (v->need_key && !v->key) continue;
+        v->need_key = 0;
+        v->empty_loops = 0;
+        v->len = size;
+        v->ts = ts + v->loop_ts;
+        v->last_ts = v->ts;
+        v->have = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void flv_decode(Flv* v, int convert) {
+    uint32_t need = v->len + v->sets_len + 64;
+    if (!grow(&v->annex, &v->annex_cap, need)) return;
+    uint32_t n = 0;
+    if (v->key) {
+        memcpy(v->annex, v->sets, v->sets_len);
+        n = v->sets_len;
+    }
+    uint32_t at = 5;
+    while (v->length_size && at + (uint32_t)v->length_size <= v->len) {
+        uint32_t l = be(v->buf + at, v->length_size);
+        at += (uint32_t)v->length_size;
+        if (at + l > v->len) break;
+        memcpy(v->annex + n, "\0\0\0\1", 4);
+        memcpy(v->annex + n + 4, v->buf + at, l);
+        n += l + 4;
+        at += l;
+    }
+    if (gfx_h264_decode_ex(v->dec, convert ? v->tex : 0, v->annex, n, 1) && convert) v->has_picture = 1;
+    v->decoded++;
+}
+
+static void flv_stop_decoder(Flv* v, const char* why) {
+    if (!v->dec) return;
+    gfx_h264_close(v->dec);
+    v->dec = 0;
+    v->have = 0;
+    v->need_key = 1;
+    v->clock_set = 0;
+    logf_pad(2, "GamePad: background video paused (%s)", why);
+}
+
+static void video_step(float logic_ms) {
+    Flv* v = &g_v;
+    if (!v->f || v->broken) return;
+    OSTime now = OSGetSystemTime();
+    const char* why = logic_ms > 18.0f ? "the game is busy" : gfx_gpu_short_recent() ? "GPU memory is short"
+                    : gfx_gx2_heap_tight() ? "memory is short" : NULL;
+    int allowed = why == NULL;
+    if (allowed != v->allowed) {
+        v->allowed = allowed;
+        if (allowed) v->allowed_since = now;
+        else v->denied_since = now;
+    }
+    if (v->dec && !allowed && ms_since(v->denied_since) > 1500) {
+        flv_stop_decoder(v, why);
+        v->retry_at = now + OSMillisecondsToTicks(20000);
+    }
+    if (!v->dec) {
+        if (!allowed || ms_since(v->allowed_since) < 3000 || (int64_t)(now - v->retry_at) < 0) return;
+        // Room for the decoder and plenty left for the game (it was opened when that's so: a failed malloc costs nothing).
+        void* probe = malloc(32u << 20);
+        if (!probe) {
+            v->retry_at = now + OSMillisecondsToTicks(30000);
+            return;
+        }
+        free(probe);
+        v->dec = gfx_h264_open((uint32_t)v->w | (uint32_t)(v->level & 0xffff) << 16, (uint32_t)v->h);
+        if (!v->dec) {
+            v->retry_at = now + OSMillisecondsToTicks(30000);
+            return;
+        }
+        if (!v->tex) {
+            v->tex = gfx_tex_create((uint32_t)v->w / 2, (uint32_t)v->h / 2, NULL, 0);
+            v->tex_serial = gfx_tex_serial(v->tex);
+        }
+        v->need_key = 1;
+        v->have = 0;
+        v->clock_set = 0;
+    }
+    if (!v->have && !flv_next(v)) return;
+    if (!v->clock_set) {
+        v->clock0 = now - OSMillisecondsToTicks(v->ts);
+        v->clock_set = 1;
+    }
+    uint32_t elapsed = (uint32_t)OSTicksToMilliseconds(now - v->clock0);
+    if (elapsed + 2 < v->ts) return; // not yet
+    if (elapsed > v->ts + 400) v->clock0 = now - OSMillisecondsToTicks(v->ts); // fell behind: carry on from here
+    flv_decode(v, (v->decoded & 1) == 0); // (every other picture is shown: 15 a second is plenty behind buttons)
+    v->have = 0;
+}
+
+static void choose_background(void) {
+    Flv* v = &g_v;
+    uint32_t serial = 0, game = gfx_h264_game_tex(1500, &serial);
+    if (v->dec && v->has_picture) gfx_gx2_drc_bg(v->tex, v->tex_serial);
+    else if (game) gfx_gx2_drc_bg(game, serial);
+    else if (v->tex && v->has_picture) gfx_gx2_drc_bg(v->tex, v->tex_serial);
+    else gfx_gx2_drc_bg(0, 0);
+}
+
+// ---------------------------------------------------------------- settings
+
+static int read_setting(const char* name, int volume) {
+    char out[64];
+    if (rw_core_setting(name, NULL, out, sizeof(out)) < 0) return -1;
+    if (volume) {
+        double d = atof(out);
+        int v = (int)(d * 10.0 + 0.5);
+        return v < 0 ? 0 : v > 10 ? 10 : v;
+    }
+    if (!strcmp(out, "true")) return 1;
+    if (!strcmp(out, "false")) return 0;
+    return -1;
+}
+
+static void poll_settings(void) {
+    int any = 0;
+    for (int k = 0; k < UI_PAD_VOLS; k++) any |= (g_vol[k] = read_setting(VOL_NAME[k], 1)) >= 0;
+    for (int k = 0; k < UI_PAD_SWITCHES; k++) any |= (g_sw[k] = read_setting(SW_NAME[k], 0)) >= 0;
+    g_polled = OSGetSystemTime();
+    g_polls++;
+    if (any && !g_jackbox) {
+        g_jackbox = 1;
+        logf_pad(2, "GamePad: the game has Jackbox settings: the GamePad shows them");
+        if (!g_chose_mirror) {
+            g_mirror = 0;
+            gfx_gx2_drc_own(1);
+        }
+    }
+}
+
+static void press(int id) {
+    char v[32];
+    if (id >= UI_PAD_VOL && id < UI_PAD_VOL + 2 * UI_PAD_VOLS) {
+        int k = (id - UI_PAD_VOL) / 2, step = (id - UI_PAD_VOL) & 1 ? 1 : -1;
+        if (g_vol[k] < 0) return;
+        int to = g_vol[k] + step;
+        if (to < 0 || to > 10) return;
+        snprintf(v, sizeof(v), "%d.%d", to / 10, to % 10);
+        char out[64];
+        if (rw_core_setting(VOL_NAME[k], v, out, sizeof(out)) >= 0) logf_pad(2, "GamePad: %s set to %s", VOL_NAME[k], out);
+        g_vol[k] = read_setting(VOL_NAME[k], 1);
+    } else if (id >= UI_PAD_SW && id < UI_PAD_SW + UI_PAD_SWITCHES) {
+        int k = id - UI_PAD_SW;
+        if (g_sw[k] < 0) return;
+        char out[64];
+        if (rw_core_setting(SW_NAME[k], g_sw[k] ? "false" : "true", out, sizeof(out)) >= 0)
+            logf_pad(2, "GamePad: %s set to %s", SW_NAME[k], out);
+        g_sw[k] = read_setting(SW_NAME[k], 0);
+    } else if (id == UI_PAD_CONTROLLER) {
+        g_toast = "Coming in a later build!";
+        g_toast_at = OSGetSystemTime();
+    } else if (id == UI_PAD_SHOW_GAME) {
+        g_mirror = 1;
+        g_chose_mirror = 1;
+        gfx_gx2_drc_own(0);
+    } else if (id == UI_PAD_MENU) {
+        g_mirror = 0;
+        g_chose_mirror = 0;
+        gfx_gx2_drc_own(1);
+    }
+}
+
+// ---------------------------------------------------------------- the picture of buttons
+
+static void fill_view(UiPad* p) {
+    memset(p, 0, sizeof(*p));
+    p->mirror = g_mirror;
+    p->logo = g_logo;
+    p->logo_w = g_logo_w;
+    p->logo_h = g_logo_h;
+    p->title = g_title;
+    for (int k = 0; k < UI_PAD_VOLS; k++) {
+        p->vol_label[k] = VOL_LABEL[k];
+        p->vol[k] = g_vol[k];
+    }
+    for (int k = 0; k < UI_PAD_SWITCHES; k++) {
+        p->sw_label[k] = SW_LABEL[k];
+        p->sw[k] = g_sw[k];
+    }
+    p->pressed = g_pressed;
+    p->toast = g_toast;
+}
+
+static void redraw(const UiPad* p) {
+    // Shown at all only in Jackbox games (others keep the plain game on the GamePad).
+    if (!g_jackbox || !g_canvas) {
+        if (g_overlay_shown) gfx_gx2_drc_overlay(NULL, 0, 0);
+        g_overlay_shown = 0;
+        return;
+    }
+    uint32_t key = 2166136261u;
+#define MIX(x) key = (key ^ (uint32_t)(x)) * 16777619u
+    MIX(p->mirror);
+    MIX((uintptr_t)p->logo);
+    MIX(p->pressed);
+    MIX((uintptr_t)p->toast);
+    for (const char* s = p->title; s && *s; s++) MIX(*s);
+    for (int k = 0; k < UI_PAD_VOLS; k++) MIX(p->vol[k] + 7);
+    for (int k = 0; k < UI_PAD_SWITCHES; k++) MIX(p->sw[k] + 3);
+#undef MIX
+    if (key == g_drawn_key && g_overlay_shown) return;
+    g_drawn_key = key;
+    ui_draw_gamepad(g_canvas, PW, PH, p);
+    for (size_t i = 0; i < (size_t)PW * PH * 4; i += 4) { // premultiplied for the GPU
+        int a = g_canvas[i + 3];
+        if (a == 255) continue;
+        g_canvas[i] = (uint8_t)(g_canvas[i] * a / 255);
+        g_canvas[i + 1] = (uint8_t)(g_canvas[i + 1] * a / 255);
+        g_canvas[i + 2] = (uint8_t)(g_canvas[i + 2] * a / 255);
+    }
+    gfx_gx2_drc_overlay(g_canvas, PW, PH);
+    g_overlay_shown = 1;
+}
+
+// ---------------------------------------------------------------- the game's name
+
+static void pretty_name(const char* folder_name, char* out, size_t n) {
+    // "quiplash3" -> "Quiplash 3"
+    size_t o = 0;
+    for (size_t i = 0; folder_name[i] && o + 2 < n; i++) {
+        char c = folder_name[i];
+        if (c == '_' || c == '-') c = ' ';
+        if (i > 0 && isdigit((unsigned char)c) && !isdigit((unsigned char)folder_name[i - 1]) && out[o - 1] != ' ') out[o++] = ' ';
+        out[o++] = (char)(i == 0 ? toupper((unsigned char)c) : c);
+    }
+    out[o] = 0;
+}
+
+static char g_pack_title[64];
+
+// ---------------------------------------------------------------- the frame
+
+void gamepad_start(const char* swf_path, const char* title) {
+    gamepad_stop();
+    g_on = 1;
+    g_jackbox = 0;
+    g_mirror = 1;
+    g_chose_mirror = 0;
+    g_polls = 0;
+    g_polled = 0;
+    for (int k = 0; k < UI_PAD_VOLS; k++) g_vol[k] = -1;
+    for (int k = 0; k < UI_PAD_SWITCHES; k++) g_sw[k] = -1;
+    snprintf(g_folder, sizeof(g_folder), SD "%s", swf_path);
+    char* slash = strrchr(g_folder, '/');
+    if (slash) *slash = 0;
+    snprintf(g_pack_title, sizeof(g_pack_title), "%s", title ? title : "");
+    snprintf(g_title, sizeof(g_title), "%s", g_pack_title);
+    g_hint_serial = 0xffffffffu; // (the menu's art is looked for once the game turns out to be a Jackbox one)
+    g_game[0] = 0;
+    g_canvas = (uint8_t*)malloc((size_t)PW * PH * 4);
+    gfx_gx2_drc_own(0);
+}
+
+void gamepad_stop(void) {
+    if (!g_on) return;
+    g_on = 0;
+    flv_close(&g_v);
+    gfx_gx2_drc_own(0);
+    gfx_gx2_drc_bg(0, 0);
+    gfx_gx2_drc_overlay_free();
+    g_overlay_shown = 0;
+    free(g_canvas);
+    g_canvas = NULL;
+    free(g_logo);
+    g_logo = NULL;
+    g_video[0] = 0;
+    g_toast = NULL;
+    g_touching = g_touch_ours = 0;
+    g_pressed = g_press_start = -1;
+}
+
+int gamepad_mirror(void) {
+    return !g_on || g_mirror;
+}
+
+static void art_frame(void) {
+    if (!g_jackbox) return;
+    // The game of the pack being played changed: look for its art.
+    char game[64];
+    uint32_t serial = rw_core_game_hint(game, sizeof(game));
+    if (serial != g_hint_serial && g_job_state == 0) {
+        g_hint_serial = serial;
+        snprintf(g_game, sizeof(g_game), "%s", game);
+        if (game[0]) pretty_name(game, g_title, sizeof(g_title));
+        else snprintf(g_title, sizeof(g_title), "%s", g_pack_title);
+        ask_art();
+    }
+    if (g_job_state == 2) {
+        if (g_job_for == g_hint_serial && g_on) {
+            free(g_logo);
+            g_logo = g_job.logo;
+            g_logo_w = g_job.logo_w;
+            g_logo_h = g_job.logo_h;
+            if (g_job.title[0]) snprintf(g_title, sizeof(g_title), "%s", g_job.title);
+            if (strcmp(g_job.video, g_video)) {
+                snprintf(g_video, sizeof(g_video), "%s", g_job.video);
+                flv_close(&g_v);
+                if (g_video[0]) {
+                    char full[720];
+                    snprintf(full, sizeof(full), "%s/%s", g_folder, g_video);
+                    flv_open(&g_v, full);
+                }
+            }
+        } else {
+            free(g_job.logo);
+        }
+        g_job.logo = NULL;
+        __sync_synchronize();
+        g_job_state = 0;
+    }
+}
+
+int gamepad_frame(const VPADStatus* vs, float logic_ms) {
+    if (!g_on) return 0;
+    // The settings: every 2 s (and at once after a press), so a change made in the game's own menu shows here too.
+    if (!g_polled || ms_since(g_polled) >= 2000) poll_settings();
+    art_frame();
+    if (g_jackbox) {
+        video_step(logic_ms);
+        choose_background();
+    }
+    if (g_toast && ms_since(g_toast_at) > 2500) g_toast = NULL;
+
+    UiPad view;
+    fill_view(&view);
+    int took = 0;
+    int touched = vs && vs->tpNormal.touched;
+    if (touched) {
+        VPADTouchData tp;
+        VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_854X480, &tp, &vs->tpNormal);
+        int hit = tp.validity == VPAD_VALID && g_jackbox ? ui_gamepad_hit(&view, PW, PH, tp.x, tp.y) : -1;
+        if (!g_touching) {
+            g_touching = 1;
+            g_touch_ours = g_jackbox && (!g_mirror || hit == UI_PAD_MENU);
+            g_press_start = g_touch_ours ? hit : -1;
+        }
+        if (g_touch_ours) g_pressed = hit == g_press_start ? hit : -1; // (sliding off lets go)
+        took = g_touch_ours;
+    } else if (g_touching && (vs || !g_touch_ours)) {
+        took = g_touch_ours;
+        if (g_touch_ours && g_pressed >= 0) press(g_pressed);
+        g_touching = g_touch_ours = 0;
+        g_pressed = g_press_start = -1;
+    } else {
+        took = g_touch_ours;
+    }
+    fill_view(&view);
+    redraw(&view);
+    return took;
+}

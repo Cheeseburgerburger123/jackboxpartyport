@@ -32,6 +32,9 @@ static struct w2c_wasi__snapshot__preview1 g_wasi;
 static int g_dead;
 static char g_root[512];
 static char g_content[128];
+static char g_game_hint[64];
+static uint32_t g_game_hint_serial;
+static void note_game_hint(const char* path);
 
 void rw_core_set_content(const char* dir) {
     snprintf(g_content, sizeof(g_content), "%s", dir);
@@ -765,6 +768,7 @@ u32 w2c_wasi__snapshot__preview1_path_open(struct w2c_wasi__snapshot__preview1* 
         if (!mode) return WASI_ENOENT;
         fd->f = fopen_kept(fd->path, mode);
         if (!fd->f) return open_failed(fd->path);
+        if (!write) note_game_hint(fd->path);
     }
     fd->used = 1;
     wr32(fd_out, slot);
@@ -1068,6 +1072,10 @@ int rw_core_reset(void) {
         gfx_h264_reset();
     }
     reset_fds();
+    if (g_game_hint[0]) { // (a new game starts with no game of a pack picked)
+        g_game_hint[0] = 0;
+        g_game_hint_serial++;
+    }
     g_audio_buf = g_audio_buf_frames = 0;
     g_dead = 0;
     TRY(-1);
@@ -1153,6 +1161,49 @@ void rw_core_text_set(const char* text) {
     copy_in(p, text, len);
     w2c_flashplayer_rw_text_set(&g_inst, p, len);
     w2c_flashplayer_rw_free(&g_inst, p, len + 1);
+}
+
+int rw_core_setting(const char* name, const char* value, char* out, uint32_t cap) {
+    TRY(-1);
+    uint32_t nlen = (uint32_t)strlen(name), vlen = value ? (uint32_t)strlen(value) : 0;
+    uint32_t size = nlen + vlen + cap + 2;
+    uint32_t p = w2c_flashplayer_rw_alloc(&g_inst, size);
+    copy_in(p, name, nlen);
+    if (value) copy_in(p + nlen, value, vlen);
+    uint32_t o = p + nlen + vlen + 1;
+    uint32_t n = w2c_flashplayer_rw_setting(&g_inst, p, nlen, p + nlen, value ? vlen : 0xffffffffu, o, cap);
+    int r = -1;
+    if (n != 0xffffffffu) {
+        if (n >= cap) n = cap - 1;
+        copy_out(out, o, n);
+        out[n] = 0;
+        r = (int)n;
+    }
+    w2c_flashplayer_rw_free(&g_inst, p, size);
+    return r;
+}
+
+
+uint32_t rw_core_game_hint(char* out, uint32_t cap) {
+    snprintf(out, cap, "%s", g_game_hint);
+    return g_game_hint_serial;
+}
+
+// A pack's game starts by opening its .swf in games/<name>/ (the GamePad's screen shows that game's art).
+static void note_game_hint(const char* path) {
+    size_t n = strlen(path);
+    if (n < 5 || strcasecmp(path + n - 4, ".swf")) return;
+    const char* g = strstr(path, "/games/");
+    if (!g) return;
+    g += 7;
+    const char* end = strchr(g, '/');
+    if (!end || end == g || (size_t)(end - g) >= sizeof(g_game_hint)) return;
+    char name[sizeof(g_game_hint)];
+    memcpy(name, g, (size_t)(end - g));
+    name[end - g] = 0;
+    if (!strcmp(name, g_game_hint)) return;
+    memcpy(g_game_hint, name, sizeof(name));
+    g_game_hint_serial++;
 }
 
 void rw_core_audio(int16_t* out, uint32_t frames) {

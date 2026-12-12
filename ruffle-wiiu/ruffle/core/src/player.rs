@@ -855,6 +855,57 @@ impl Player {
         context.stage.root_clip()
     }
 
+    /// ruffle-wiiu: a Jackbox game's setting, through the game's own
+    /// `jackboxgames.settings.SettingsManager.instance.getValue(name).val` (so a change saves and tells the game,
+    /// as its own settings menu does). With `value`, the setting is changed first: "true"/"false" for a switch, a
+    /// number, or text. Returns the value now ("true"/"false", a number or text), or None when the movie has no
+    /// such manager or setting.
+    pub fn jackbox_setting(&mut self, name: &str, value: Option<&str>) -> Option<String> {
+        use crate::avm2::{Activation as A2, FunctionArgs, Namespace, QName, Value as V};
+        self.mutate_with_update_context(|context| {
+            let root = context.stage.root_clip()?;
+            let domain = context.library.library_for_movie(root.movie())?.try_avm2_domain()?;
+            let mut act = A2::from_domain(context, domain);
+            let api = act.context.avm2.root_api_version;
+            let ns = Namespace::package(
+                AvmString::new_utf8(act.gc(), "jackboxgames.settings"),
+                api,
+                &mut act.context.strings,
+            );
+            let qn = QName::new(ns, AvmString::new_utf8(act.gc(), "SettingsManager"));
+            if !domain.has_definition(qn) {
+                return None;
+            }
+            let class = domain.get_defined_value(&mut act, qn).ok()?;
+            let manager = class.get_public_property(AvmString::new_utf8(act.gc(), "instance"), &mut act).ok()?;
+            if manager.as_object().is_none() {
+                return None;
+            }
+            let key = V::String(AvmString::new_utf8(act.gc(), name));
+            let get_value = AvmString::new_utf8(act.gc(), "getValue");
+            let setting = manager.call_public_property(get_value, FunctionArgs::from_slice(&[key]), &mut act).ok()?;
+            setting.as_object()?;
+            let val = AvmString::new_utf8(act.gc(), "val");
+            let current = setting.get_public_property(val, &mut act).ok()?;
+            if let Some(text) = value {
+                let new = match current {
+                    V::Bool(_) => V::Bool(text == "true"),
+                    V::Number(_) | V::Integer(_) => V::Number(text.parse::<f64>().ok()?),
+                    V::String(_) => V::String(AvmString::new_utf8(act.gc(), text)),
+                    _ => return None, // (no such setting: don't make one)
+                };
+                setting.set_public_property(val, new, &mut act).ok()?;
+            }
+            match setting.get_public_property(val, &mut act).ok()? {
+                V::Bool(b) => Some(if b { "true" } else { "false" }.to_string()),
+                V::Number(n) => Some(n.to_string()),
+                V::Integer(i) => Some(i.to_string()),
+                V::String(s) => Some(s.to_string()),
+                _ => None,
+            }
+        })
+    }
+
     pub fn is_fullscreen(&mut self) -> bool {
         self.mutate_with_update_context(|context| {
             context.stage.display_state() != StageDisplayState::Normal

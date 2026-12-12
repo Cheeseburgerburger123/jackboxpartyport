@@ -2677,6 +2677,100 @@ void gfx_gx2_set_overlay(void (*draw)(int drc)) {
     g_overlay = draw;
 }
 
+// ---------------------------------------------------------------- the GamePad's own screen (gamepad.c)
+// Instead of the game: a background picture (a video's texture) under a picture of buttons, drawn with its alpha.
+static int g_drc_own;
+static uint32_t g_drc_bg, g_drc_bg_serial;
+static Tex g_drc_over;
+static int g_drc_over_on;
+
+void gfx_gx2_drc_own(int on) {
+    g_drc_own = on;
+}
+
+void gfx_gx2_drc_bg(uint32_t id, uint32_t serial) {
+    g_drc_bg = id;
+    g_drc_bg_serial = serial;
+}
+
+uint32_t gfx_tex_serial(uint32_t id) {
+    return id && id < g_ntexs && g_texs[id].used ? g_texs[id].serial : 0;
+}
+
+// rgba: premultiplied. The texture is made on the first call (its size stays) and freed by
+// gfx_gx2_drc_overlay_free; NULL hides the picture.
+void gfx_gx2_drc_overlay(const uint8_t* rgba, uint32_t w, uint32_t h) {
+    if (g_gpu_lost) return;
+    if (!rgba) {
+        g_drc_over_on = 0;
+        return;
+    }
+    Tex* t = &g_drc_over;
+    if (!t->tex.surface.image) set_tex_surface(t, w, h, 0);
+    if (!t->tex.surface.image) return; // (no memory: the background alone)
+    gpu_wait_last_frame(); // the last frame may still be reading it
+    write_pixels(t, 0, 0, w, h, rgba, w * 4);
+    g_drc_over_on = 1;
+}
+
+void gfx_gx2_drc_overlay_free(void) {
+    g_drc_over_on = 0;
+    if (g_drc_over.tex.surface.image) free_tex(&g_drc_over);
+}
+
+// An allocation failed in the last 30 s or so (1800 frames).
+int gfx_gpu_short_recent(void) {
+    return g_alloc_failed_frame && g_frame_no + 1 - g_alloc_failed_frame < 1800;
+}
+
+int gfx_gx2_heap_tight(void) {
+    return g_heap_tight;
+}
+
+static void draw_drc_over(uint32_t w, uint32_t h) {
+    if (!g_drc_over_on || !g_drc_over.tex.surface.image) return;
+    float ow = (float)g_drc_over.tex.surface.width, oh = (float)g_drc_over.tex.surface.height;
+    float fade = g_fade;
+    g_fade = 1.0f;
+    // Premultiplied "over".
+    GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x01, FALSE, TRUE);
+    GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_ONE, GX2_BLEND_MODE_INV_SRC_ALPHA, GX2_BLEND_COMBINE_MODE_ADD,
+                       TRUE, GX2_BLEND_MODE_ONE, GX2_BLEND_MODE_INV_SRC_ALPHA, GX2_BLEND_COMBINE_MODE_ADD);
+    blit(&g_drc_over.tex, 0, 0, ow, oh, 0, 0, (float)w, (float)h, w, h);
+    GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+    g_fade = fade;
+}
+
+// The background fills the screen (cut at the sides or top if its shape differs), dimmed so the buttons stand out.
+static void draw_drc_own(uint32_t w, uint32_t h) {
+    make_quad();
+    WHBGfxClearColor(0.06f, 0.05f, 0.12f, 1);
+    GX2SetShaderMode(GX2_SHADER_MODE_UNIFORM_REGISTER);
+    GX2SetFetchShader(&g_shader.fetchShader);
+    GX2SetVertexShader(g_shader.vertexShader);
+    GX2SetPixelShader(g_shader.pixelShader);
+    GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+    GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
+    GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, 0, 0, 0, 0, 0, 0, 0);
+    GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+    GX2SetPolygonControl(GX2_FRONT_FACE_CCW, FALSE, FALSE, FALSE, GX2_POLYGON_MODE_TRIANGLE, GX2_POLYGON_MODE_TRIANGLE,
+                         FALSE, FALSE, FALSE);
+    uint32_t id = g_drc_bg;
+    if (id && id < g_ntexs && g_texs[id].used && g_texs[id].serial == g_drc_bg_serial && g_texs[id].tex.surface.image &&
+        !g_texs[id].blank && !g_texs[id].packed) {
+        Tex* t = &g_texs[id];
+        float tw = (float)t->tex.surface.width, th = (float)t->tex.surface.height;
+        float scale = (float)w / tw > (float)h / th ? (float)w / tw : (float)h / th;
+        float dw = tw * scale, dh = th * scale;
+        float fade = g_fade;
+        g_fade = fade * 0.6f;
+        blit(&t->tex, 0, 0, tw, th, ((float)w - dw) / 2, ((float)h - dh) / 2, dw, dh, w, h);
+        g_fade = fade;
+        t->drawn_epoch = g_epoch;
+        t->drawn_frame = g_frame_no;
+    }
+}
+
 void gfx_gx2_present(void) {
     if (g_gpu_lost) return;
     WHBGfxBeginRender();
@@ -2687,7 +2781,9 @@ void gfx_gx2_present(void) {
     WHBGfxFinishRenderTV();
     WHBGfxBeginRenderDRC();
     GX2ColorBuffer* drc = WHBGfxGetDRCColourBuffer();
-    draw_screen_to(drc->surface.width, drc->surface.height, 1);
+    if (g_drc_own) draw_drc_own(drc->surface.width, drc->surface.height);
+    else draw_screen_to(drc->surface.width, drc->surface.height, 1);
+    draw_drc_over(drc->surface.width, drc->surface.height);
     if (g_overlay) g_overlay(1);
     WHBGfxFinishRenderDRC();
     GX2Flush(); // the pictures so far as their own batch: gpu_wait_last_frame waits for just these

@@ -102,3 +102,28 @@ void ui_set_top_row(int row, int n);
 // Row of games to scroll to for a touch on the scroll bar (shown when the games don't fit), or -1.
 // first: the touch just started (a drag that began on the bar keeps scrolling while held).
 int ui_scroll_at(int n, int x, int y, int first);
+
+// The GamePad's own screen in Jackbox games (gamepad.c): drawn into a transparent w x h canvas (straight alpha) that
+// goes over a background video. Missing settings (value -1) aren't shown.
+#define UI_PAD_VOLS 4
+#define UI_PAD_SWITCHES 5
+typedef struct {
+    int mirror;                 // the GamePad shows the game: only the small button that brings this screen back
+    const uint8_t* logo;        // RGBA8 (straight alpha), or NULL: the title in letters
+    int logo_w, logo_h;
+    const char* title;
+    const char* vol_label[UI_PAD_VOLS];
+    int vol[UI_PAD_VOLS];       // 0..10, or -1
+    const char* sw_label[UI_PAD_SWITCHES];
+    int sw[UI_PAD_SWITCHES];    // 0 / 1, or -1
+    int pressed;                // the control under the finger (UI_PAD_*), or -1
+    const char* toast;          // a message box over the rest, or NULL
+} UiPad;
+// Controls: volume k's minus is UI_PAD_VOL + 2k, its plus UI_PAD_VOL + 2k + 1; switch k is UI_PAD_SW + k.
+#define UI_PAD_VOL 100
+#define UI_PAD_SW 200
+#define UI_PAD_CONTROLLER 300
+#define UI_PAD_SHOW_GAME 301
+#define UI_PAD_MENU 302
+void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p);
+int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y); // the control at (x, y), or -1

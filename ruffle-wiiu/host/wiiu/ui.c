@@ -1910,3 +1910,162 @@ void ui_draw_osk_tab(uint8_t* canvas, int open) {
             rect(7 + k * 7, y + 13 + r * 8, r == 2 ? 7 : 5, 5, WHITE, 255);
         }
 }
+
+// ---------------------------------------------------------------- the GamePad's own screen (Jackbox games)
+
+// Text drawn with its coverage kept in alpha (the GamePad's picture is see-through around its buttons).
+static void ftext_over(int x, int y, const char* s, int px, uint32_t fill, uint32_t line, int shadow) {
+    int sprite = g_sprite;
+    TextSprite* sp = text_sprite(s, px, fill, line, shadow); // (turns g_sprite off)
+    g_sprite = sprite;
+    if (!sp) return;
+    for (int yy = 0; yy < sp->h; yy++) {
+        const uint8_t* src = sp->px + (size_t)yy * sp->w * 4;
+        for (int xx = 0; xx < sp->w; xx++, src += 4)
+            if (src[3]) blend_px(x + sp->ox + xx, y + yy, (uint32_t)src[0] << 16 | (uint32_t)src[1] << 8 | src[2], src[3]);
+    }
+}
+
+static void ftext_over_c(int cx, int y, const char* s, int px, uint32_t fill, uint32_t line, int shadow) {
+    ftext_over(cx - ftext_w(s, px) / 2, y, s, px, fill, line, shadow);
+}
+
+// Rounded rectangle at any opacity.
+static void rrect_a(int x, int y, int w, int h, int r, uint32_t rgb, int a) {
+    rect(x, y + r, w, h - 2 * r, rgb, a);
+    for (int i = 0; i < r; i++) {
+        float d = (float)r - (float)i - 0.5f;
+        int in = r - (int)sqrtf((float)(r * r) - d * d);
+        rect(x + in, y + i, w - 2 * in, 1, rgb, a);
+        rect(x + in, y + h - 1 - i, w - 2 * in, 1, rgb, a);
+    }
+}
+
+// Layout (for a w x h GamePad screen, normally 854 x 480).
+#define PAD_TOP 150                   // the settings panel's top
+#define PAD_VOL_Y(k) (PAD_TOP + 18 + (k) * 56)
+#define PAD_SW_Y(k) (PAD_TOP + 14 + (k) * 46)
+#define PAD_BTN 46
+
+static void pad_rect(int id, int w, int h, int* r) {
+    int x = 0, y = 0, rw = 0, rh = 0;
+    if (id == UI_PAD_MENU) { rw = 190; rh = 46; x = w - rw - 8; y = 8; }
+    else if (id == UI_PAD_SHOW_GAME) { rw = 250; rh = 52; x = w - rw - 16; y = 18; }
+    else if (id == UI_PAD_CONTROLLER) { rw = w - 28; rh = 58; x = 14; y = h - rh - 10; }
+    else if (id >= UI_PAD_SW) { rw = 104; rh = 40; x = w - rw - 26; y = PAD_SW_Y(id - UI_PAD_SW); }
+    else if (id >= UI_PAD_VOL) {
+        int k = (id - UI_PAD_VOL) / 2, plus = (id - UI_PAD_VOL) & 1;
+        rw = rh = PAD_BTN;
+        x = plus ? 420 : 186;
+        y = PAD_VOL_Y(k) - 4;
+    }
+    r[0] = x; r[1] = y; r[2] = rw; r[3] = rh;
+}
+
+int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y) {
+    int ids[1 + 2 * UI_PAD_VOLS + UI_PAD_SWITCHES + 2], n = 0;
+    if (p->mirror) {
+        ids[n++] = UI_PAD_MENU;
+    } else {
+        for (int k = 0; k < UI_PAD_VOLS; k++)
+            if (p->vol[k] >= 0) { ids[n++] = UI_PAD_VOL + 2 * k; ids[n++] = UI_PAD_VOL + 2 * k + 1; }
+        for (int k = 0; k < UI_PAD_SWITCHES; k++)
+            if (p->sw[k] >= 0) ids[n++] = UI_PAD_SW + k;
+        ids[n++] = UI_PAD_CONTROLLER;
+        ids[n++] = UI_PAD_SHOW_GAME;
+    }
+    for (int i = 0; i < n; i++) {
+        int r[4];
+        pad_rect(ids[i], w, h, r);
+        // (a little room around each: fingers are wide)
+        if (x >= r[0] - 6 && x < r[0] + r[2] + 6 && y >= r[1] - 4 && y < r[1] + r[3] + 4) return ids[i];
+    }
+    return -1;
+}
+
+static void pad_button(int id, int w, int h, uint32_t rgb, const char* label, int px, int lit) {
+    int r[4];
+    pad_rect(id, w, h, r);
+    rrect_a(r[0] + 3, r[1] + 4, r[2], r[3], r[3] / 3, 0x000000, 120);
+    rrect_a(r[0], r[1], r[2], r[3], r[3] / 3, lit ? WHITE : rgb, 255);
+    if (lit) rrect_a(r[0] + 4, r[1] + 4, r[2] - 8, r[3] - 8, (r[3] - 8) / 3, rgb, 255);
+    ftext_over_c(r[0] + r[2] / 2, r[1] + (r[3] - px * 13 / 10) / 2, label, px, WHITE, 0x000000, 0);
+}
+
+void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
+    uint8_t* saved = C;
+    int sw = CW, sh = CH, ssprite = g_sprite;
+    C = canvas;
+    CW = w;
+    CH = h;
+    g_sprite = 1;
+    memset(canvas, 0, (size_t)w * h * 4);
+    if (p->mirror) {
+        pad_button(UI_PAD_MENU, w, h, darker(PURPLE, 80), "GamePad menu", 26, p->pressed == UI_PAD_MENU);
+    } else {
+        // The game's logo (fitted into the top left), or its name.
+        if (p->logo && p->logo_w > 0 && p->logo_h > 0) {
+            int bw = w - 300, bh = PAD_TOP - 24;
+            float s = fminf((float)bw / (float)p->logo_w, (float)bh / (float)p->logo_h);
+            if (s > 1.0f) s = 1.0f;
+            int dw = (int)((float)p->logo_w * s), dh = (int)((float)p->logo_h * s);
+            int ox = 20, oy = 12 + (bh - dh) / 2;
+            for (int y = 0; y < dh; y++) {
+                const uint8_t* row = p->logo + (size_t)((int)((float)y / s) < p->logo_h ? (int)((float)y / s) : p->logo_h - 1) * p->logo_w * 4;
+                for (int x = 0; x < dw; x++) {
+                    int sx = (int)((float)x / s);
+                    if (sx >= p->logo_w) sx = p->logo_w - 1;
+                    const uint8_t* px = row + sx * 4;
+                    if (px[3]) blend_px(ox + x, oy + y, (uint32_t)px[0] << 16 | (uint32_t)px[1] << 8 | px[2], px[3]);
+                }
+            }
+        } else if (p->title && p->title[0]) {
+            char t[48];
+            snprintf(t, sizeof(t), "%s", p->title);
+            int px = 60;
+            while (px > 30 && ftext_w(t, px) > w - 320) px -= 4;
+            ftext_over(24, (PAD_TOP - px * 13 / 10) / 2, t, px, YELLOW, 0x000000, 4);
+        }
+        pad_button(UI_PAD_SHOW_GAME, w, h, darker(BLUE, 85), "Show the game here", 24, p->pressed == UI_PAD_SHOW_GAME);
+        // The settings, when the game has them.
+        int any = 0;
+        for (int k = 0; k < UI_PAD_VOLS; k++) any |= p->vol[k] >= 0;
+        for (int k = 0; k < UI_PAD_SWITCHES; k++) any |= p->sw[k] >= 0;
+        int panel_h = h - 10 - 58 - 12 - PAD_TOP;
+        rrect_a(14, PAD_TOP, w - 28, panel_h, 18, 0x000000, 175);
+        if (!any) {
+            ftext_over_c(w / 2, PAD_TOP + panel_h / 2 - 40, "The game's settings show here", 30, WHITE, 0x000000, 0);
+            ftext_over_c(w / 2, PAD_TOP + panel_h / 2 + 4, "once it has loaded.", 30, WHITE, 0x000000, 0);
+        }
+        for (int k = 0; k < UI_PAD_VOLS; k++) {
+            if (p->vol[k] < 0) continue;
+            int y = PAD_VOL_Y(k);
+            ftext_over(30, y - 2, p->vol_label[k], 28, WHITE, 0x000000, 0);
+            pad_button(UI_PAD_VOL + 2 * k, w, h, darker(RED, 85), "-", 34, p->pressed == UI_PAD_VOL + 2 * k);
+            pad_button(UI_PAD_VOL + 2 * k + 1, w, h, darker(GREEN, 75), "+", 34, p->pressed == UI_PAD_VOL + 2 * k + 1);
+            int bx = 186 + PAD_BTN + 10, bw = 420 - 10 - bx, by = y + 8, bh = 22;
+            rrect_a(bx, by, bw, bh, 8, 0x303030, 255);
+            int fill = bw * p->vol[k] / 10;
+            if (fill > 0) rrect_a(bx, by, fill, bh, fill < 16 ? fill / 2 : 8, YELLOW, 255);
+        }
+        for (int k = 0; k < UI_PAD_SWITCHES; k++) {
+            if (p->sw[k] < 0) continue;
+            int y = PAD_SW_Y(k);
+            ftext_over(500, y, p->sw_label[k], 26, WHITE, 0x000000, 0);
+            pad_button(UI_PAD_SW + k, w, h, p->sw[k] ? darker(GREEN, 80) : 0x505050, p->sw[k] ? "ON" : "OFF", 26,
+                       p->pressed == UI_PAD_SW + k);
+        }
+        pad_button(UI_PAD_CONTROLLER, w, h, darker(ORANGE, 85), "Use GamePad as controller", 34,
+                   p->pressed == UI_PAD_CONTROLLER);
+        if (p->toast) {
+            int tw = ftext_w(p->toast, 30) + 60, th = 84;
+            rrect_a((w - tw) / 2, (h - th) / 2, tw, th, 20, WHITE, 255);
+            rrect_a((w - tw) / 2 + 4, (h - th) / 2 + 4, tw - 8, th - 8, 18, darker(PURPLE, 70), 255);
+            ftext_over_c(w / 2, (h - 39) / 2, p->toast, 30, YELLOW, 0x000000, 0);
+        }
+    }
+    C = saved;
+    CW = sw;
+    CH = sh;
+    g_sprite = ssprite;
+}

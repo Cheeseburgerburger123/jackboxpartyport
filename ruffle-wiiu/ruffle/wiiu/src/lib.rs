@@ -367,6 +367,21 @@ pub extern "C" fn rw_text_set(text: *const u8, len: u32) {
     }
 }
 
+/// A Jackbox game's setting (the GamePad's settings screen): `name`, and the new value unless `value_len` is
+/// u32::MAX, both UTF-8. The value now goes into `out` (at most `cap` bytes); returns its full length, or u32::MAX
+/// when the game has no such setting (or isn't a Jackbox game).
+#[unsafe(no_mangle)]
+pub extern "C" fn rw_setting(name: *const u8, name_len: u32, value: *const u8, value_len: u32, out: *mut u8, cap: u32) -> u32 {
+    let Some(s) = state() else { return u32::MAX };
+    let name = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(name, name_len as usize) }).into_owned();
+    let value = (value_len != u32::MAX)
+        .then(|| String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(value, value_len as usize) }).into_owned());
+    let Some(now) = s.player.lock().unwrap().jackbox_setting(&name, value.as_deref()) else { return u32::MAX };
+    let n = now.len().min(cap as usize);
+    unsafe { std::ptr::copy_nonoverlapping(now.as_ptr(), out, n) };
+    now.len() as u32
+}
+
 /// Drawing statistics since the last call, into out[0..8] (see filters::ST_*).
 #[unsafe(no_mangle)]
 pub extern "C" fn rw_render_stats(out: *mut u32) {

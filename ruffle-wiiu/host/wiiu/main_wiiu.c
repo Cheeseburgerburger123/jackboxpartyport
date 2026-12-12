@@ -8,6 +8,7 @@
 //   autotest.txt         optional test script, same commands as the PC host plus
 //                        "<frame> movie <path>", "<frame> touch x y" and "<frame> quit"
 #include "../rw_core.h"
+#include "gamepad.h"
 #include "gfx_gx2.h"
 #include "kbd.h"
 #include "music.h"
@@ -1782,6 +1783,9 @@ static int run_game(const char* path, uint8_t* canvas) {
     rw_core_reset();
     set_phase("playing %s", path);
     start_url(path, SCREEN_W, SCREEN_H);
+    gamepad_start(path, gi >= 0 ? g_games[gi].title : g_direct_title);
+    float logic_avg = 0; // the game's logic per game frame, in ms (the GamePad's video waits while it's high)
+    int osk_tab_on = -1;
     // Script frames count from the game's start.
     int gframe = 0, quit = 0, leave = 0, touching = 0, border_done = 0, minus_armed = 0;
     float cursor_x = SCREEN_W / 2, cursor_y = SCREEN_H / 2, cursor_idle = 99.0f, pointer_x = -1, pointer_y = -1;
@@ -1916,6 +1920,25 @@ static int run_game(const char* path, uint8_t* canvas) {
             gfx_gx2_set_cursor_pos(g_cursor_on, cursor_x, cursor_y);
         }
         if (err == VPAD_READ_SUCCESS && !vs.tpNormal.touched) kb_touch_ignore = 0;
+        // The GamePad's own screen (Jackbox games) takes its touches; the game gets them only while the GamePad shows it.
+        int pad_took = gamepad_frame(err == VPAD_READ_SUCCESS && !kbd_busy() ? &vs : NULL, logic_avg);
+        int pad_game = gamepad_mirror() && !pad_took;
+#ifndef RW_DIRECT_GAME
+        {
+            int want = gamepad_mirror() && g_osk_px != NULL; // (the on-screen keyboard is drawn over the game)
+            if (want != osk_tab_on) {
+                if (!want) osk_set_open(0);
+                gfx_gx2_panel_on(1, want);
+                osk_tab_on = want;
+            }
+        }
+#else
+        (void)osk_tab_on;
+#endif
+        if (!pad_game && touching) { // (the GamePad stopped showing the game mid-touch)
+            if (touching == 2) rw_core_mouse(2, touch_x, touch_y, 0);
+            touching = 0;
+        }
         // A touch that starts on the on-screen keyboard or its tab stays there until the finger is lifted.
         {
             int t_on = script_touch, tx = script_tx, ty = script_ty;
@@ -1926,14 +1949,14 @@ static int run_game(const char* path, uint8_t* canvas) {
                 tx = tp.x;
                 ty = tp.y;
             }
-            if (t_on && !touching && !osk_touch && osk_press(tx, ty)) osk_touch = 1;
+            if (t_on && !touching && !osk_touch && pad_game && osk_press(tx, ty)) osk_touch = 1;
             if (osk_touch && !script_touch && (err != VPAD_READ_SUCCESS ? 0 : !vs.tpNormal.touched)) {
                 osk_release();
                 osk_touch = 0;
                 kb_touch_ignore = 0;
             }
         }
-        if (err == VPAD_READ_SUCCESS && !kbd_busy() && !kb_touch_ignore && !osk_touch) {
+        if (err == VPAD_READ_SUCCESS && !kbd_busy() && !kb_touch_ignore && !osk_touch && pad_game) {
             VPADTouchData tp;
             VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_1280X720, &tp, &vs.tpNormal);
             if (vs.tpNormal.touched && tp.validity == VPAD_VALID) {
@@ -2036,6 +2059,7 @@ static int run_game(const char* path, uint8_t* canvas) {
             fps_frames++;
         }
         uint64_t t1 = OSGetSystemTime();
+        if (changed) logic_avg += ((float)OSTicksToMicroseconds(t1 - t0) / 1000.0f - logic_avg) * 0.05f;
         // Drawn only when the game has a new picture: most Flash games run at 24-30 fps, and drawing the
         // same frame again at 60 doubled the CPU and GPU work. The last picture stays on screen.
         if (changed || gframe < 2 || want_shot) rw_core_render();
@@ -2171,6 +2195,7 @@ static int run_game(const char* path, uint8_t* canvas) {
             leave = 1;
         }
     }
+    gamepad_stop();
     gfx_gx2_set_border(NULL, 0, 0, 0, 0);
     g_border_art = NULL;
     gfx_gx2_set_hud(NULL, 0, 0);

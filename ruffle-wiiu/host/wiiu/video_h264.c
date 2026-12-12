@@ -1,5 +1,6 @@
 // H.264 video through the console's own decoder (h264.rpl). Frames come out as NV12 and go into a texture as RGBA.
 #include "../rw_core.h"
+#include "gfx_gx2.h"
 #include <coreinit/cache.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
@@ -279,8 +280,9 @@ static void init_clip(void) {
 
 #define CLIP(v) ((uint32_t)g_clip[((v) >> 8) + CLIP_OFFSET])
 
-// Returns 1 if a new picture went into the texture.
-int gfx_h264_decode(uint32_t id, uint32_t tex, const uint8_t* data, uint32_t len) {
+// Returns 1 if a new picture went into the texture. half: the texture is half the video's size (the GamePad's
+// background: a quarter of the conversion work); tex 0: decoded but not converted (pictures skipped to save time).
+int gfx_h264_decode_ex(uint32_t id, uint32_t tex, const uint8_t* data, uint32_t len, int half) {
     if (!id || id > MAX_DECODERS || !g_dec[id - 1].used || g_decoder_stuck) return 0;
     Decoder* d = &g_dec[id - 1];
     if (len + 16 > d->stream_size) {
@@ -313,10 +315,31 @@ int gfx_h264_decode(uint32_t id, uint32_t tex, const uint8_t* data, uint32_t len
         snprintf(m, sizeof(m), "H.264: first picture decoded, %dx%d", d->out_w, d->out_h);
         plat_log(2, m);
     }
+    if (!tex) return 1;
     DCInvalidateRange(d->fb, d->fb_size);
     int w = d->out_w < (int)d->w ? d->out_w : (int)d->w;
     int h = d->out_h < (int)d->h ? d->out_h : (int)d->h;
     OSTime t1 = OSGetSystemTime();
+    if (half) {
+        uint32_t pitch = 0;
+        uint8_t* dst = gfx_tex_update_begin(tex, 0, 0, &pitch);
+        if (!dst) return 0;
+        init_clip();
+        const uint8_t* yp = d->out;
+        const uint8_t* uvp = d->out + (size_t)d->out_line * ((d->out_h + 15) & ~15);
+        for (int y = 0; y < h / 2; y++) {
+            const uint8_t* yl = yp + (size_t)(y * 2) * d->out_line;
+            const uint8_t* uvl = uvp + (size_t)y * d->out_line;
+            uint32_t* o = (uint32_t*)(dst + (size_t)y * pitch);
+            for (int x = 0; x < w / 2; x++) {
+                int u = (int)uvl[x * 2] - 128, v = (int)uvl[x * 2 + 1] - 128;
+                int c = 298 * ((int)yl[x * 2] - 16) + 128;
+                o[x] = CLIP(c + 409 * v) << 24 | CLIP(c - 100 * u - 208 * v) << 16 | CLIP(c + 516 * u) << 8 | 255u;
+            }
+        }
+        gfx_tex_update_end(tex, 0, (uint32_t)(h / 2));
+        return 1;
+    }
     // Straight into the texture (no copy in between), two pixels per step sharing one U/V pair.
     uint32_t pitch = 0;
     uint8_t* dst = gfx_tex_update_begin(tex, 0, 0, &pitch);
@@ -358,4 +381,24 @@ int gfx_h264_decode(uint32_t id, uint32_t tex, const uint8_t* data, uint32_t len
         decode_us = convert_us = 0;
     }
     return 1;
+}
+
+// The texture the game's videos last drew into, and when (the GamePad shows it when it has no video of its own).
+static uint32_t g_game_tex, g_game_tex_serial;
+static OSTime g_game_tex_time;
+
+int gfx_h264_decode(uint32_t id, uint32_t tex, const uint8_t* data, uint32_t len) {
+    int r = gfx_h264_decode_ex(id, tex, data, len, 0);
+    if (r && tex) {
+        g_game_tex = tex;
+        g_game_tex_serial = gfx_tex_serial(tex);
+        g_game_tex_time = OSGetSystemTime();
+    }
+    return r;
+}
+
+uint32_t gfx_h264_game_tex(uint32_t max_ms, uint32_t* serial) {
+    if (!g_game_tex || (uint32_t)OSTicksToMilliseconds(OSGetSystemTime() - g_game_tex_time) > max_ms) return 0;
+    *serial = g_game_tex_serial;
+    return g_game_tex;
 }

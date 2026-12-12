@@ -34,3 +34,13 @@ void gfx_tex_update_screen(const uint8_t* rgba);
 // The same for just these areas (x, y, w, h) of the 1280x720 canvas.
 void gfx_tex_update_screen_rects(const uint8_t* rgba, const int (*rects)[4], int n);
 void gfx_gx2_screen_size(uint32_t* w, uint32_t* h);
+// The GamePad's own screen (gamepad.c) instead of the game: on/off; its background, a texture id with the serial it
+// had when chosen (0: none; a texture freed or reused since isn't drawn); and a picture over it (premultiplied RGBA,
+// the GamePad's size, also drawn over the game when the GamePad shows that; NULL hides it).
+void gfx_gx2_drc_own(int on);
+void gfx_gx2_drc_bg(uint32_t id, uint32_t serial);
+void gfx_gx2_drc_overlay(const uint8_t* rgba, uint32_t w, uint32_t h);
+void gfx_gx2_drc_overlay_free(void);
+uint32_t gfx_tex_serial(uint32_t id); // 0: no such texture
+int gfx_gpu_short_recent(void);       // GPU memory ran out in the last 30 s or so
+int gfx_gx2_heap_tight(void);         // the heap has less than 16 MB free

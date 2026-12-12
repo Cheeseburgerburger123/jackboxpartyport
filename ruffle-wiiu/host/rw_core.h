@@ -121,6 +121,13 @@ uint32_t rw_core_keyboard(void);
 int rw_core_text_get(char* out, uint32_t cap, uint32_t* info);
 // Replaces the focused text field's text, as if typed.
 void rw_core_text_set(const char* text);
+// A Jackbox game's setting (Volume, FamilyFriendly ...), changed to `value` first unless that is NULL: the value now
+// ("true"/"false", a number or text, cut to cap - 1 bytes) goes into out; returns its length, or -1 when the game
+// has no such setting.
+int rw_core_setting(const char* name, const char* value, char* out, uint32_t cap);
+// Which game of a pack (a folder under games/) last had a .swf opened, into out; returns a number that changes
+// each time that changes (0: none yet).
+uint32_t rw_core_game_hint(char* out, uint32_t cap);
 // Interleaved stereo s16.
 void rw_core_audio(int16_t* out, uint32_t frames);
 uint32_t rw_core_audio_rate(void);
