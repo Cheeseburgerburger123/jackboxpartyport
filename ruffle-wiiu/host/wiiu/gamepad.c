@@ -25,7 +25,7 @@
 // 18 ms a frame). Otherwise the screen shows whatever video the game itself is playing, or the last picture.
 //
 // Once the game has made its room, the switches (which it has sent to Jackbox's server by then and can't change)
-// make way for the room code and a QR code that opens jackbox.tv with it.
+// make way for the room code and a QR code that opens jackbox.tv.
 #include "gamepad.h"
 #include "gfx_gx2.h"
 #include "ui.h"
@@ -804,8 +804,8 @@ static void room_frame(void) {
     g_qr_size = 0;
     if (!code[0]) return;
     logf_pad(2, "GamePad: room %s", code);
-    char url[64];
-    snprintf(url, sizeof(url), "https://jackbox.tv/?code=%s", code);
+    // (Just the page: jackbox.tv doesn't fill in a code from the link, so players type the one shown here.)
+    const char* url = "https://jackbox.tv";
     static uint8_t qr[qrcodegen_BUFFER_LEN_MAX], tmp[qrcodegen_BUFFER_LEN_MAX];
     if (qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, qrcodegen_VERSION_MIN, 10, qrcodegen_Mask_AUTO, true)) {
         g_qr_size = qrcodegen_getSize(qr);
