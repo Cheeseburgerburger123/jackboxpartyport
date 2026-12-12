@@ -10,6 +10,8 @@ Flash player engine: Ruffle (https://ruffle.rs), MIT / Apache-2.0, by the Ruffle
 Ruffle is compiled to WebAssembly, translated to C with wasm2c (WABT), and built with devkitPro/wut.
 MP3 decoding: minimp3 by lieff (CC0).
 PNG / JPEG pictures (the GamePad screen): stb_image by Sean Barrett (public domain).
+Game fonts on the GamePad screen: stb_truetype by Sean Barrett (public domain).
+QR codes: QR Code generator library by Project Nayuki (MIT).
 Shaders compiled with CafeGLSL by Exzap (MIT).
 Menu font: 8x8 font from libnds (zlib license).
 Game text fonts: Liberation Fonts 2.1.5 (SIL Open Font License 1.1, see fonts/LICENSE-Liberation.txt).

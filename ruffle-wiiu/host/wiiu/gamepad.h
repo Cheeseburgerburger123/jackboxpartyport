@@ -4,7 +4,7 @@
 
 // The GamePad's own screen while a Jackbox game runs: the game's art (a background video and a logo) under
 // buttons for the game's own settings. Other games (no Jackbox settings) keep showing the game on the GamePad.
-// What it shows for each game can be set in gamepad.txt next to the game's .swf (see gamepad.c).
+// What it shows for each game: see gamepad.c.
 
 // After the game has started (swf_path: its WASI path; title: its name).
 void gamepad_start(const char* swf_path, const char* title);
@@ -12,6 +12,8 @@ void gamepad_start(const char* swf_path, const char* title);
 // keyboard has it); logic_ms: the game's recent logic time per frame. Returns 1 when the touch is the GamePad
 // screen's (the game mustn't get it).
 int gamepad_frame(const VPADStatus* vs, float logic_ms);
+// 1 once the game turned out to be a Jackbox one (its controls: A Enter, B Escape, the left stick as the d-pad).
+int gamepad_jackbox(void);
 // 1 while the GamePad shows the game itself (its touches go to the game).
 int gamepad_mirror(void);
 // Before the game is stopped: frees the screen's pictures and its video.

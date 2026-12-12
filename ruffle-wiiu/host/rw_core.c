@@ -35,6 +35,7 @@ static char g_content[128];
 static char g_game_hint[64];
 static uint32_t g_game_hint_serial;
 static void note_game_hint(const char* path);
+static char g_video_hint[400];
 
 void rw_core_set_content(const char* dir) {
     snprintf(g_content, sizeof(g_content), "%s", dir);
@@ -1072,6 +1073,7 @@ int rw_core_reset(void) {
         gfx_h264_reset();
     }
     reset_fds();
+    g_video_hint[0] = 0;
     if (g_game_hint[0]) { // (a new game starts with no game of a pack picked)
         g_game_hint[0] = 0;
         g_game_hint_serial++;
@@ -1184,6 +1186,21 @@ int rw_core_setting(const char* name, const char* value, char* out, uint32_t cap
 }
 
 
+void rw_core_video_hint(char* out, uint32_t cap) {
+    snprintf(out, cap, "%s", g_video_hint);
+}
+
+int rw_core_room_code(char* out, uint32_t cap) {
+    TRY(0);
+    uint32_t p = w2c_flashplayer_rw_alloc(&g_inst, 16);
+    uint32_t n = w2c_flashplayer_rw_room_code(&g_inst, p, 15);
+    if (n >= cap) n = cap - 1;
+    copy_out(out, p, n);
+    out[n] = 0;
+    w2c_flashplayer_rw_free(&g_inst, p, 16);
+    return (int)n;
+}
+
 uint32_t rw_core_game_hint(char* out, uint32_t cap) {
     snprintf(out, cap, "%s", g_game_hint);
     return g_game_hint_serial;
@@ -1192,6 +1209,17 @@ uint32_t rw_core_game_hint(char* out, uint32_t cap) {
 // A pack's game starts by opening its .swf in games/<name>/ (the GamePad's screen shows that game's art).
 static void note_game_hint(const char* path) {
     size_t n = strlen(path);
+    // A video with "lobby" in its name: the GamePad's background (the game plays it in its lobby).
+    if (n > 4 && !strcasecmp(path + n - 4, ".flv")) {
+        const char* base = strrchr(path, '/');
+        base = base ? base + 1 : path;
+        for (const char* q = base; *q; q++)
+            if (!strncasecmp(q, "lobby", 5)) {
+                snprintf(g_video_hint, sizeof(g_video_hint), "%s", path);
+                break;
+            }
+        return;
+    }
     if (n < 5 || strcasecmp(path + n - 4, ".swf")) return;
     const char* g = strstr(path, "/games/");
     if (!g) return;

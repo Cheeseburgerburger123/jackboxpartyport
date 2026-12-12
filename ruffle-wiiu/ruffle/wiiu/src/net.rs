@@ -106,6 +106,19 @@ struct WsTap {
     /// When the unfinished frame in `pending` started waiting, and whether that wait was reported.
     since: Option<Instant>,
     warned: bool,
+    /// This connection is a Jackbox room's host (its code is in ROOM_CODE until the connection ends).
+    room: bool,
+}
+
+/// The room code of the Jackbox room this console hosts, or "" (the GamePad screen shows it).
+pub static ROOM_CODE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+impl Drop for WsTap {
+    fn drop(&mut self) {
+        if self.room {
+            ROOM_CODE.lock().unwrap().clear();
+        }
+    }
 }
 
 const WS_LOG_CHARS: usize = 300;
@@ -113,7 +126,7 @@ const WS_MAX_FRAME: u64 = 8 * 1024 * 1024;
 
 impl WsTap {
     fn new(dir: &'static str) -> Self {
-        WsTap { dir, upgraded: false, off: false, pending: Vec::new(), since: None, warned: false }
+        WsTap { dir, upgraded: false, off: false, pending: Vec::new(), since: None, warned: false, room: false }
     }
 
     fn feed(&mut self, data: &[u8]) {
@@ -132,6 +145,15 @@ impl WsTap {
             let head = String::from_utf8_lossy(&self.pending[..end]);
             let first = head.lines().next().unwrap_or("").to_string();
             host::log(2, &format!("ws {} {first}", self.dir));
+            // "GET /api/v2/rooms/ABCD/play?...role=host": this console hosts room ABCD.
+            if self.dir == "out" && first.contains("role=host") {
+                if let Some(code) = first.split("/rooms/").nth(1).and_then(|r| r.split('/').next()) {
+                    if !code.is_empty() && code.len() <= 8 && code.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        *ROOM_CODE.lock().unwrap() = code.to_ascii_uppercase();
+                        self.room = true;
+                    }
+                }
+            }
             self.pending.drain(..end + 4);
             self.upgraded = true;
         }

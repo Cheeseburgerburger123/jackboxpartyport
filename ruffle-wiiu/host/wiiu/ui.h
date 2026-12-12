@@ -118,12 +118,22 @@ typedef struct {
     int sw[UI_PAD_SWITCHES];    // 0 / 1, or -1
     int pressed;                // the control under the finger (UI_PAD_*), or -1
     const char* toast;          // a message box over the rest, or NULL
+    // Once the game has made its room: its code (instead of the switches, which the room has taken by then),
+    // hidden behind a tap while the game's own "Hide room code" is on, and a QR code (size x size, 1 = dark).
+    const char* room;
+    int room_hidden;
+    const uint8_t* qr;
+    int qr_size;
 } UiPad;
+// The GamePad screen's lettering: a TrueType / OpenType font file's bytes (kept by the caller), or NULL for the
+// menu's own.
+void ui_set_pad_font(const unsigned char* ttf);
 // Controls: volume k's minus is UI_PAD_VOL + 2k, its plus UI_PAD_VOL + 2k + 1; switch k is UI_PAD_SW + k.
 #define UI_PAD_VOL 100
 #define UI_PAD_SW 200
 #define UI_PAD_CONTROLLER 300
 #define UI_PAD_SHOW_GAME 301
 #define UI_PAD_MENU 302
+#define UI_PAD_ROOM 303 // (the hidden room code: tap to show it)
 void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p);
 int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y); // the control at (x, y), or -1

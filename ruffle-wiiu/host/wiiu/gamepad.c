@@ -3,24 +3,34 @@
 // Settings go through the game's own SettingsManager (rw_core_setting), so a change is saved and the game hears of it
 // as it would from its own settings menu.
 //
-// The art: a background video (.flv) and a logo (.png / .jpg) for the game being played. gamepad.txt in the game's
-// folder (next to its .swf) can name them, one section per game of the pack ("menu" for the pack's own menu):
+// The art for the game being played (a game of a pack, or "menu" for the pack's own menu), from a "gamepad" folder
+// next to the game's .swf:
+//
+//     gamepad/<game>_logo.png (or .jpg)   the logo at the top, e.g. gamepad/quiplash3_logo.png
+//     gamepad/<game>_font.ttf (or .otf)   the lettering, e.g. gamepad/quiplash3_font.ttf
+//
+// and a background video: the one the game itself opens with "lobby" in its name. gamepad.txt next to the .swf can
+// name others, one section per game:
 //
 //     [quiplash3]
 //     video = games/quiplash3/<wherever it is>/quiplash3_bg_lobby.flv
 //     logo = gamepad/quiplash3_logo.png
+//     font = gamepad/quiplash3_font.ttf
 //     title = Quiplash 3
 //
-// Without it, the game's folder is searched for a video with "bg_lobby" in its name (then "lobby", then "bg") and a
-// picture with "logo" in its name. Paths are from the game's folder.
+// (Nothing is searched for: walking the game's folders on the SD card held up the game's own file reads by seconds.)
 //
 // The video is decoded by the console's H.264 decoder like the game's, at half size and 15 pictures a second, and
 // only while the game can spare it: memory (the decoder takes ~13 MB of the heap) and time (the game's logic under
 // 18 ms a frame). Otherwise the screen shows whatever video the game itself is playing, or the last picture.
+//
+// Once the game has made its room, the switches (which it has sent to Jackbox's server by then and can't change)
+// make way for the room code and a QR code that opens jackbox.tv with it.
 #include "gamepad.h"
 #include "gfx_gx2.h"
 #include "ui.h"
 #include "../rw_core.h"
+#include "qrcodegen.h"
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <ctype.h>
@@ -92,7 +102,14 @@ static uint32_t g_hint_serial = 0xffffffffu;
 static char g_game[64];
 static uint8_t* g_logo;
 static int g_logo_w, g_logo_h;
-static char g_video[400];
+static char g_video[400];     // the background video playing (a host path)
+static int g_video_from_config;
+static unsigned char* g_font;  // the game's font file, or NULL
+static char g_room[16];        // the room's code, "" before there is one
+static OSTime g_room_polled;
+static uint8_t g_qr[177 * 177];
+static int g_qr_size;
+static OSTime g_room_shown;    // a hidden code was tapped: shown for a while
 
 // ---------------------------------------------------------------- art: found by a thread of its own
 
@@ -101,6 +118,7 @@ typedef struct {
     char video[400], title[64];
     uint8_t* logo;
     int logo_w, logo_h;
+    unsigned char* font;
 } ArtJob;
 
 static ArtJob g_job;
@@ -122,46 +140,6 @@ static int has_word(const char* s, const char* w) {
     return 0;
 }
 
-typedef struct {
-    char video[400];
-    int video_rank; // 1 best (bg_lobby) .. 3, 0 none
-    char logo[400];
-    int visited;
-} Found;
-
-static void search(const char* dir, const char* rel, int depth, int skip_games, Found* f) {
-    DIR* d = opendir(dir);
-    if (!d) return;
-    struct dirent* e;
-    while ((e = readdir(d)) && f->visited < 30000 && !(f->video_rank == 1 && f->logo[0])) {
-        f->visited++;
-        if (e->d_name[0] == '.') continue;
-        char full[400], r[400];
-        snprintf(full, sizeof(full), "%s/%s", dir, e->d_name);
-        snprintf(r, sizeof(r), "%s%s%s", rel, rel[0] ? "/" : "", e->d_name);
-        int is_dir = 0;
-        if (e->d_type == DT_DIR) is_dir = 1;
-        else if (e->d_type == DT_UNKNOWN) {
-            struct stat st;
-            is_dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
-        }
-        if (is_dir) {
-            if (depth > 0 && !(skip_games && !rel[0] && !strcasecmp(e->d_name, "games"))) search(full, r, depth - 1, 0, f);
-            continue;
-        }
-        if (ends_with(e->d_name, ".flv")) {
-            int rank = has_word(e->d_name, "bg_lobby") ? 1 : has_word(e->d_name, "lobby") ? 2 : has_word(e->d_name, "bg") ? 3 : 0;
-            if (rank && (!f->video_rank || rank < f->video_rank)) {
-                f->video_rank = rank;
-                snprintf(f->video, sizeof(f->video), "%s", r);
-            }
-        } else if (!f->logo[0] && has_word(e->d_name, "logo") && (ends_with(e->d_name, ".png") || ends_with(e->d_name, ".jpg"))) {
-            snprintf(f->logo, sizeof(f->logo), "%s", r);
-        }
-    }
-    closedir(d);
-}
-
 static void trim(char* s) {
     char* p = s;
     while (*p && isspace((unsigned char)*p)) p++;
@@ -171,7 +149,7 @@ static void trim(char* s) {
 }
 
 // gamepad.txt's lines for this game (section "menu" for the pack's menu).
-static void read_config(ArtJob* j, char* logo, size_t logo_n) {
+static void read_config(ArtJob* j, char* logo, size_t logo_n, char* font, size_t font_n) {
     char path[400];
     snprintf(path, sizeof(path), "%s/gamepad.txt", j->folder);
     FILE* f = fopen(path, "r");
@@ -198,6 +176,7 @@ static void read_config(ArtJob* j, char* logo, size_t logo_n) {
         trim(val);
         if (!strcasecmp(key, "video")) snprintf(j->video, sizeof(j->video), "%s", val);
         else if (!strcasecmp(key, "logo")) snprintf(logo, logo_n, "%s", val);
+        else if (!strcasecmp(key, "font")) snprintf(font, font_n, "%s", val);
         else if (!strcasecmp(key, "title")) snprintf(j->title, sizeof(j->title), "%s", val);
     }
     fclose(f);
@@ -244,31 +223,49 @@ static uint8_t* fit_logo(uint8_t* px, int w, int h, int* ow, int* oh) {
     return out;
 }
 
+static int exists(const char* path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// The first of gamepad/<name><ends[i]> that exists, into out (from the game's folder); 0 if none.
+static int default_file(const ArtJob* j, const char* const* ends, char* out, size_t n) {
+    for (int i = 0; ends[i]; i++) {
+        char full[700];
+        snprintf(out, n, "gamepad/%s%s", j->game[0] ? j->game : "menu", ends[i]);
+        snprintf(full, sizeof(full), "%s/%s", j->folder, out);
+        if (exists(full)) return 1;
+    }
+    out[0] = 0;
+    return 0;
+}
+
+static unsigned char* read_file(const char* path, uint32_t max) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char* data = n > 0 && (uint32_t)n <= max ? (unsigned char*)malloc((size_t)n) : NULL;
+    if (data && fread(data, 1, (size_t)n, f) != (size_t)n) {
+        free(data);
+        data = NULL;
+    }
+    fclose(f);
+    return data;
+}
+
 static void find_art(ArtJob* j) {
-    char logo[400] = "";
+    char logo[400] = "", font[400] = "";
     j->video[0] = 0;
     j->title[0] = 0;
     j->logo = NULL;
-    read_config(j, logo, sizeof(logo));
-    if (!j->video[0] || !logo[0]) {
-        Found f;
-        memset(&f, 0, sizeof(f));
-        char dir[400], rel[100];
-        if (j->game[0]) {
-            snprintf(dir, sizeof(dir), "%s/games/%s", j->folder, j->game);
-            snprintf(rel, sizeof(rel), "games/%s", j->game);
-        } else {
-            snprintf(dir, sizeof(dir), "%s", j->folder);
-            rel[0] = 0;
-        }
-        search(dir, rel, 6, !j->game[0], &f);
-        if (!j->video[0] && f.video[0]) {
-            snprintf(j->video, sizeof(j->video), "%s", f.video);
-            logf_pad(2, "GamePad: background video for %s: %s (found by its name; gamepad.txt can name another)",
-                     j->game[0] ? j->game : "the menu", f.video);
-        }
-        if (!logo[0] && f.logo[0]) snprintf(logo, sizeof(logo), "%s", f.logo);
-    }
+    j->font = NULL;
+    read_config(j, logo, sizeof(logo), font, sizeof(font));
+    static const char* const LOGO_ENDS[] = { "_logo.png", "_logo.jpg", NULL };
+    static const char* const FONT_ENDS[] = { "_font.ttf", "_font.otf", NULL };
+    if (!logo[0]) default_file(j, LOGO_ENDS, logo, sizeof(logo));
+    if (!font[0]) default_file(j, FONT_ENDS, font, sizeof(font));
     if (logo[0]) {
         char full[700];
         snprintf(full, sizeof(full), "%s/%s", j->folder, logo);
@@ -278,9 +275,16 @@ static void find_art(ArtJob* j) {
             uint8_t* fit = fit_logo(px, w, h, &j->logo_w, &j->logo_h);
             if (fit != px) stbi_image_free(px);
             j->logo = fit;
+            logf_pad(2, "GamePad: logo %s (%dx%d)", logo, w, h);
         } else {
             logf_pad(1, "GamePad: couldn't load the logo %s (%s)", logo, stbi_failure_reason());
         }
+    }
+    if (font[0]) {
+        char full[700];
+        snprintf(full, sizeof(full), "%s/%s", j->folder, font);
+        j->font = read_file(full, 16u << 20);
+        logf_pad(j->font ? 2 : 1, j->font ? "GamePad: font %s" : "GamePad: couldn't load the font %s", font);
     }
 }
 
@@ -618,6 +622,8 @@ static void press(int id) {
         if (rw_core_setting(SW_NAME[k], g_sw[k] ? "false" : "true", out, sizeof(out)) >= 0)
             logf_pad(2, "GamePad: %s set to %s", SW_NAME[k], out);
         g_sw[k] = read_setting(SW_NAME[k], 0);
+    } else if (id == UI_PAD_ROOM) {
+        g_room_shown = OSGetSystemTime();
     } else if (id == UI_PAD_CONTROLLER) {
         g_toast = "Coming in a later build!";
         g_toast_at = OSGetSystemTime();
@@ -651,6 +657,10 @@ static void fill_view(UiPad* p) {
     }
     p->pressed = g_pressed;
     p->toast = g_toast;
+    p->room = g_room;
+    p->room_hidden = g_sw[2] == 1 && (!g_room_shown || ms_since(g_room_shown) > 8000); // (HideRoomCode)
+    p->qr = g_qr;
+    p->qr_size = g_qr_size;
 }
 
 static void redraw(const UiPad* p) {
@@ -669,6 +679,10 @@ static void redraw(const UiPad* p) {
     for (const char* s = p->title; s && *s; s++) MIX(*s);
     for (int k = 0; k < UI_PAD_VOLS; k++) MIX(p->vol[k] + 7);
     for (int k = 0; k < UI_PAD_SWITCHES; k++) MIX(p->sw[k] + 3);
+    for (const char* s = p->room; s && *s; s++) MIX(*s);
+    MIX(p->room_hidden);
+    MIX(p->qr_size);
+    MIX((uintptr_t)g_font);
 #undef MIX
     if (key == g_drawn_key && g_overlay_shown) return;
     g_drawn_key = key;
@@ -735,14 +749,69 @@ void gamepad_stop(void) {
     g_canvas = NULL;
     free(g_logo);
     g_logo = NULL;
+    ui_set_pad_font(NULL);
+    free(g_font);
+    g_font = NULL;
     g_video[0] = 0;
+    g_video_from_config = 0;
+    g_room[0] = 0;
+    g_room_polled = g_room_shown = 0;
+    g_qr_size = 0;
     g_toast = NULL;
     g_touching = g_touch_ours = 0;
     g_pressed = g_press_start = -1;
 }
 
+int gamepad_jackbox(void) {
+    return g_on && g_jackbox;
+}
+
 int gamepad_mirror(void) {
     return !g_on || g_mirror;
+}
+
+static void set_video(const char* path) {
+    if (!strcmp(path, g_video)) return;
+    snprintf(g_video, sizeof(g_video), "%s", path);
+    flv_close(&g_v);
+    if (g_video[0]) {
+        logf_pad(2, "GamePad: background video %s", g_video);
+        flv_open(&g_v, g_video);
+    }
+}
+
+// The video the game itself played in its lobby (unless gamepad.txt names one): only one of this game's.
+static void video_from_game(void) {
+    if (g_video_from_config) return;
+    char path[400];
+    rw_core_video_hint(path, sizeof(path));
+    if (!path[0] || !strcmp(path, g_video)) return;
+    if (g_game[0]) {
+        char part[80];
+        snprintf(part, sizeof(part), "/games/%s/", g_game);
+        if (!strstr(path, part)) return;
+    }
+    set_video(path);
+}
+
+static void room_frame(void) {
+    if (g_room_polled && ms_since(g_room_polled) < 1000) return;
+    g_room_polled = OSGetSystemTime();
+    char code[16];
+    if (rw_core_room_code(code, sizeof(code)) < 0) code[0] = 0;
+    if (!strcmp(code, g_room)) return;
+    snprintf(g_room, sizeof(g_room), "%s", code);
+    g_qr_size = 0;
+    if (!code[0]) return;
+    logf_pad(2, "GamePad: room %s", code);
+    char url[64];
+    snprintf(url, sizeof(url), "https://jackbox.tv/?code=%s", code);
+    static uint8_t qr[qrcodegen_BUFFER_LEN_MAX], tmp[qrcodegen_BUFFER_LEN_MAX];
+    if (qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, qrcodegen_VERSION_MIN, 10, qrcodegen_Mask_AUTO, true)) {
+        g_qr_size = qrcodegen_getSize(qr);
+        for (int y = 0; y < g_qr_size; y++)
+            for (int x = 0; x < g_qr_size; x++) g_qr[y * g_qr_size + x] = qrcodegen_getModule(qr, x, y) ? 1 : 0;
+    }
 }
 
 static void art_frame(void) {
@@ -763,20 +832,23 @@ static void art_frame(void) {
             g_logo = g_job.logo;
             g_logo_w = g_job.logo_w;
             g_logo_h = g_job.logo_h;
+            ui_set_pad_font(NULL);
+            free(g_font);
+            g_font = g_job.font;
+            ui_set_pad_font(g_font);
             if (g_job.title[0]) snprintf(g_title, sizeof(g_title), "%s", g_job.title);
-            if (strcmp(g_job.video, g_video)) {
-                snprintf(g_video, sizeof(g_video), "%s", g_job.video);
-                flv_close(&g_v);
-                if (g_video[0]) {
-                    char full[720];
-                    snprintf(full, sizeof(full), "%s/%s", g_folder, g_video);
-                    flv_open(&g_v, full);
-                }
+            g_video_from_config = g_job.video[0] != 0;
+            if (g_video_from_config) {
+                char full[720];
+                snprintf(full, sizeof(full), "%s/%s", g_folder, g_job.video);
+                set_video(full);
             }
         } else {
             free(g_job.logo);
+            free(g_job.font);
         }
         g_job.logo = NULL;
+        g_job.font = NULL;
         __sync_synchronize();
         g_job_state = 0;
     }
@@ -788,6 +860,8 @@ int gamepad_frame(const VPADStatus* vs, float logic_ms) {
     if (!g_polled || ms_since(g_polled) >= 2000) poll_settings();
     art_frame();
     if (g_jackbox) {
+        video_from_game();
+        room_frame();
         video_step(logic_ms);
         choose_background();
     }

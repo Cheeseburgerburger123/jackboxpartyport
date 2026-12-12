@@ -799,6 +799,19 @@ static const KeyMap g_keymap[] = {
     { VPAD_BUTTON_PLUS, RW_KEY_ENTER },
     { VPAD_BUTTON_ZL, RW_KEY_SHIFT }, { VPAD_BUTTON_ZR, RW_KEY_CONTROL },
 };
+// Jackbox games in any build (once the GamePad screen has found their settings): A selects (Enter), B goes back
+// (Escape), both sticks move through menus like the d-pad.
+static const KeyMap g_keymap_jbg[] = {
+    { VPAD_BUTTON_LEFT, RW_KEY_LEFT }, { VPAD_BUTTON_RIGHT, RW_KEY_RIGHT },
+    { VPAD_BUTTON_UP, RW_KEY_UP }, { VPAD_BUTTON_DOWN, RW_KEY_DOWN },
+    { VPAD_STICK_R_EMULATION_LEFT, RW_KEY_LEFT }, { VPAD_STICK_R_EMULATION_RIGHT, RW_KEY_RIGHT },
+    { VPAD_STICK_R_EMULATION_UP, RW_KEY_UP }, { VPAD_STICK_R_EMULATION_DOWN, RW_KEY_DOWN },
+    { VPAD_STICK_L_EMULATION_LEFT, RW_KEY_LEFT }, { VPAD_STICK_L_EMULATION_RIGHT, RW_KEY_RIGHT },
+    { VPAD_STICK_L_EMULATION_UP, RW_KEY_UP }, { VPAD_STICK_L_EMULATION_DOWN, RW_KEY_DOWN },
+    { VPAD_BUTTON_A, RW_KEY_ENTER }, { VPAD_BUTTON_B, RW_KEY_ESCAPE }, { VPAD_BUTTON_X, 'x' }, { VPAD_BUTTON_Y, 'c' },
+    { VPAD_BUTTON_PLUS, RW_KEY_ENTER },
+    { VPAD_BUTTON_ZL, RW_KEY_SHIFT }, { VPAD_BUTTON_ZR, RW_KEY_CONTROL },
+};
 
 static uint32_t button_by_name(const char* s) {
     static const struct { const char* n; uint32_t b; } names[] = {
@@ -1786,6 +1799,8 @@ static int run_game(const char* path, uint8_t* canvas) {
     gamepad_start(path, gi >= 0 ? g_games[gi].title : g_direct_title);
     float logic_avg = 0; // the game's logic per game frame, in ms (the GamePad's video waits while it's high)
     int osk_tab_on = -1;
+    const KeyMap* keymap_prev = NULL;
+    size_t keymap_prev_n = 0;
     // Script frames count from the game's start.
     int gframe = 0, quit = 0, leave = 0, touching = 0, border_done = 0, minus_armed = 0;
     float cursor_x = SCREEN_W / 2, cursor_y = SCREEN_H / 2, cursor_idle = 99.0f, pointer_x = -1, pointer_y = -1;
@@ -1856,10 +1871,19 @@ static int run_game(const char* path, uint8_t* canvas) {
         }
         kb_ignore &= pads.game_hold;
         uint32_t hold = kbd_busy() ? script_hold : ((pads.game_hold & ~kb_ignore) | script_hold);
-        for (size_t i = 0; i < sizeof(g_keymap) / sizeof(g_keymap[0]); i++) {
-            uint32_t b = g_keymap[i].button;
-            if ((hold & b) && !(hold_prev & b)) rw_core_key(1, g_keymap[i].key);
-            if (!(hold & b) && (hold_prev & b)) rw_core_key(0, g_keymap[i].key);
+        const KeyMap* km = gamepad_jackbox() ? g_keymap_jbg : g_keymap;
+        size_t nkm = gamepad_jackbox() ? sizeof(g_keymap_jbg) / sizeof(g_keymap_jbg[0]) : sizeof(g_keymap) / sizeof(g_keymap[0]);
+        if (km != keymap_prev) { // (keys held under the old controls are let go, and pressed again under the new)
+            for (size_t i = 0; keymap_prev && i < keymap_prev_n; i++)
+                if (hold_prev & keymap_prev[i].button) rw_core_key(0, keymap_prev[i].key);
+            hold_prev &= VPAD_BUTTON_MINUS;
+            keymap_prev = km;
+            keymap_prev_n = nkm;
+        }
+        for (size_t i = 0; i < nkm; i++) {
+            uint32_t b = km[i].button;
+            if ((hold & b) && !(hold_prev & b)) rw_core_key(1, km[i].key);
+            if (!(hold & b) && (hold_prev & b)) rw_core_key(0, km[i].key);
         }
         // Minus goes back to the menu (once it has been seen up: the press that started things doesn't count).
         if (!(hold & VPAD_BUTTON_MINUS)) minus_armed = 1;
@@ -1874,8 +1898,8 @@ static int run_game(const char* path, uint8_t* canvas) {
 #ifdef RW_DIRECT_GAME
             float lx = 0, ly = 0; // (the left stick is the d-pad in this build)
 #else
-            float lx = kbd_busy() ? 0 : (script_stick ? script_sx : pads.lx);
-            float ly = kbd_busy() ? 0 : (script_stick ? script_sy : pads.ly);
+            float lx = kbd_busy() || gamepad_jackbox() ? 0 : (script_stick ? script_sx : pads.lx); // (Jackbox: the d-pad)
+            float ly = kbd_busy() || gamepad_jackbox() ? 0 : (script_stick ? script_sy : pads.ly);
 #endif
             float mag = sqrtf(lx * lx + ly * ly);
             int moved = 0;

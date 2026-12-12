@@ -1913,8 +1913,80 @@ void ui_draw_osk_tab(uint8_t* canvas, int open) {
 
 // ---------------------------------------------------------------- the GamePad's own screen (Jackbox games)
 
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_STATIC
+#include "stb_truetype.h"
+
+static stbtt_fontinfo g_pad_font;
+static int g_pad_font_on;
+
+void ui_set_pad_font(const unsigned char* ttf) {
+    g_pad_font_on = ttf && stbtt_InitFont(&g_pad_font, ttf, stbtt_GetFontOffsetForIndex(ttf, 0));
+}
+
+// The game's font at about the size Chewy has at px (its letters are a little bigger for the size).
+static float pad_scale(int px) {
+    return stbtt_ScaleForMappingEmToPixels(&g_pad_font, (float)px * 1.08f);
+}
+
+static int ttf_w(const char* s, int px) {
+    float sc = pad_scale(px), w = 0;
+    for (const char* p = s; *p; p++) {
+        int adv, lsb;
+        stbtt_GetCodepointHMetrics(&g_pad_font, (unsigned char)*p, &adv, &lsb);
+        w += (float)adv * sc;
+        if (p[1]) w += (float)stbtt_GetCodepointKernAdvance(&g_pad_font, (unsigned char)*p, (unsigned char)p[1]) * sc;
+    }
+    return (int)(w + 0.5f);
+}
+
+// The cell's top at y, like ftext: an outline (unless NO_LINE) made of the letters drawn around their place, then
+// the fill.
+static void ttf_text(int x, int y, const char* s, int px, uint32_t fill, uint32_t line) {
+    float sc = pad_scale(px);
+    int asc, desc, gap;
+    stbtt_GetFontVMetrics(&g_pad_font, &asc, &desc, &gap);
+    int base = y + (int)((float)px * 1.3f - (float)(asc - desc) * sc) / 2 + (int)((float)asc * sc);
+    int r = line == NO_LINE ? 0 : (px >= 40 ? 3 : 2);
+    static const int OFF[8][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
+    for (int pass = r ? 0 : 1; pass < 2; pass++) {
+        float pen = (float)x;
+        for (const char* p = s; *p; p++) {
+            int cp = (unsigned char)*p, adv, lsb, x0, y0, x1, y1;
+            stbtt_GetCodepointHMetrics(&g_pad_font, cp, &adv, &lsb);
+            stbtt_GetCodepointBitmapBox(&g_pad_font, cp, sc, sc, &x0, &y0, &x1, &y1);
+            int gw = x1 - x0, gh = y1 - y0;
+            if (gw > 0 && gh > 0 && gw < 512 && gh < 512) {
+                uint8_t* m = (uint8_t*)malloc((size_t)gw * gh);
+                if (m) {
+                    stbtt_MakeCodepointBitmap(&g_pad_font, m, gw, gh, gw, sc, sc, cp);
+                    int gx = (int)pen + x0, gy = base + y0;
+                    for (int o = 0; o < (pass ? 1 : 8); o++) {
+                        int dx = pass ? 0 : OFF[o][0] * r, dy = pass ? 0 : OFF[o][1] * r;
+                        for (int yy = 0; yy < gh; yy++)
+                            for (int xx = 0; xx < gw; xx++)
+                                if (m[yy * gw + xx]) blend_px(gx + xx + dx, gy + yy + dy, pass ? fill : line, m[yy * gw + xx]);
+                    }
+                    free(m);
+                }
+            }
+            pen += (float)adv * sc;
+            if (p[1]) pen += (float)stbtt_GetCodepointKernAdvance(&g_pad_font, cp, (unsigned char)p[1]) * sc;
+        }
+    }
+}
+
+static int pad_text_w(const char* s, int px) {
+    return g_pad_font_on ? ttf_w(s, px) : ftext_w(s, px);
+}
+
 // Text drawn with its coverage kept in alpha (the GamePad's picture is see-through around its buttons).
 static void ftext_over(int x, int y, const char* s, int px, uint32_t fill, uint32_t line, int shadow) {
+    if (g_pad_font_on) {
+        if (shadow) ttf_text(x + shadow, y + shadow, s, px, 0x000000, line == NO_LINE ? NO_LINE : 0x000000);
+        ttf_text(x, y, s, px, fill, line);
+        return;
+    }
     int sprite = g_sprite;
     TextSprite* sp = text_sprite(s, px, fill, line, shadow); // (turns g_sprite off)
     g_sprite = sprite;
@@ -1927,7 +1999,7 @@ static void ftext_over(int x, int y, const char* s, int px, uint32_t fill, uint3
 }
 
 static void ftext_over_c(int cx, int y, const char* s, int px, uint32_t fill, uint32_t line, int shadow) {
-    ftext_over(cx - ftext_w(s, px) / 2, y, s, px, fill, line, shadow);
+    ftext_over(cx - pad_text_w(s, px) / 2, y, s, px, fill, line, shadow);
 }
 
 // Rounded rectangle at any opacity.
@@ -1952,6 +2024,7 @@ static void pad_rect(int id, int w, int h, int* r) {
     if (id == UI_PAD_MENU) { rw = 190; rh = 46; x = w - rw - 8; y = 8; }
     else if (id == UI_PAD_SHOW_GAME) { rw = 250; rh = 52; x = w - rw - 16; y = 18; }
     else if (id == UI_PAD_CONTROLLER) { rw = w - 28; rh = 58; x = 14; y = h - rh - 10; }
+    else if (id == UI_PAD_ROOM) { rw = 220; rh = 96; x = 482; y = PAD_TOP + 70; }
     else if (id >= UI_PAD_SW) { rw = 104; rh = 40; x = w - rw - 26; y = PAD_SW_Y(id - UI_PAD_SW); }
     else if (id >= UI_PAD_VOL) {
         int k = (id - UI_PAD_VOL) / 2, plus = (id - UI_PAD_VOL) & 1;
@@ -1969,8 +2042,12 @@ int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y) {
     } else {
         for (int k = 0; k < UI_PAD_VOLS; k++)
             if (p->vol[k] >= 0) { ids[n++] = UI_PAD_VOL + 2 * k; ids[n++] = UI_PAD_VOL + 2 * k + 1; }
-        for (int k = 0; k < UI_PAD_SWITCHES; k++)
-            if (p->sw[k] >= 0) ids[n++] = UI_PAD_SW + k;
+        if (p->room && p->room[0]) {
+            if (p->room_hidden) ids[n++] = UI_PAD_ROOM;
+        } else {
+            for (int k = 0; k < UI_PAD_SWITCHES; k++)
+                if (p->sw[k] >= 0) ids[n++] = UI_PAD_SW + k;
+        }
         ids[n++] = UI_PAD_CONTROLLER;
         ids[n++] = UI_PAD_SHOW_GAME;
     }
@@ -2023,7 +2100,7 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
             char t[48];
             snprintf(t, sizeof(t), "%s", p->title);
             int px = 60;
-            while (px > 30 && ftext_w(t, px) > w - 320) px -= 4;
+            while (px > 30 && pad_text_w(t, px) > w - 320) px -= 4;
             ftext_over(24, (PAD_TOP - px * 13 / 10) / 2, t, px, YELLOW, 0x000000, 4);
         }
         pad_button(UI_PAD_SHOW_GAME, w, h, darker(BLUE, 85), "Show the game here", 24, p->pressed == UI_PAD_SHOW_GAME);
@@ -2048,7 +2125,45 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
             int fill = bw * p->vol[k] / 10;
             if (fill > 0) rrect_a(bx, by, fill, bh, fill < 16 ? fill / 2 : 8, YELLOW, 255);
         }
-        for (int k = 0; k < UI_PAD_SWITCHES; k++) {
+        int room = p->room && p->room[0];
+        if (room) {
+            // The room: where to join, its code, and a QR code that opens the page (on the right, with the words
+            // in the column left of it; the QR is left out while the code is hidden, since it carries the code).
+            int show_qr = p->qr && p->qr_size > 0 && !p->room_hidden;
+            int qs = 1, qside = 0, qx = w - 30, qy = 0, quiet = 2, mods = p->qr_size + quiet * 2;
+            if (show_qr) {
+                qs = 186 / mods;
+                if (qs < 1) qs = 1;
+                qside = qs * mods;
+                qx = w - 30 - qside;
+                qy = PAD_TOP + (panel_h - qside) / 2;
+            }
+            int col_l = 476, col_r = show_qr ? qx - 12 : w - 30, cx = (col_l + col_r) / 2, col_w = col_r - col_l;
+            if (p->room_hidden) {
+                cx = 482 + 110;
+                ftext_over_c(cx, PAD_TOP + 14, "Join at jackbox.tv", 24, WHITE, 0x000000, 0);
+                pad_button(UI_PAD_ROOM, w, h, 0x404040, "Tap to show", 26, p->pressed == UI_PAD_ROOM);
+                ftext_over_c(cx, PAD_TOP + 176, "(the room code is hidden)", 20, WHITE, 0x000000, 0);
+            } else {
+                if (pad_text_w("Join at jackbox.tv", 24) <= col_w) {
+                    ftext_over_c(cx, PAD_TOP + 14, "Join at jackbox.tv", 24, WHITE, 0x000000, 0);
+                } else {
+                    ftext_over_c(cx, PAD_TOP + 8, "Join at", 22, WHITE, 0x000000, 0);
+                    ftext_over_c(cx, PAD_TOP + 36, "jackbox.tv", 22, WHITE, 0x000000, 0);
+                }
+                int px = 76;
+                while (px > 30 && pad_text_w(p->room, px) > col_w - 8) px -= 4;
+                ftext_over_c(cx, PAD_TOP + 70 + (76 - px) / 2, p->room, px, YELLOW, 0x000000, 3);
+                ftext_over_c(cx, PAD_TOP + 176, "Room code", 24, WHITE, 0x000000, 0);
+            }
+            if (show_qr) {
+                rect(qx, qy, qside, qside, 0xffffff, 255);
+                for (int y = 0; y < p->qr_size; y++)
+                    for (int x = 0; x < p->qr_size; x++)
+                        if (p->qr[y * p->qr_size + x]) rect(qx + (x + quiet) * qs, qy + (y + quiet) * qs, qs, qs, 0x000000, 255);
+            }
+        }
+        for (int k = 0; k < UI_PAD_SWITCHES && !room; k++) {
             if (p->sw[k] < 0) continue;
             int y = PAD_SW_Y(k);
             ftext_over(500, y, p->sw_label[k], 26, WHITE, 0x000000, 0);
@@ -2058,7 +2173,7 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
         pad_button(UI_PAD_CONTROLLER, w, h, darker(ORANGE, 85), "Use GamePad as controller", 34,
                    p->pressed == UI_PAD_CONTROLLER);
         if (p->toast) {
-            int tw = ftext_w(p->toast, 30) + 60, th = 84;
+            int tw = pad_text_w(p->toast, 30) + 60, th = 84;
             rrect_a((w - tw) / 2, (h - th) / 2, tw, th, 20, WHITE, 255);
             rrect_a((w - tw) / 2 + 4, (h - th) / 2 + 4, tw - 8, th - 8, 18, darker(PURPLE, 70), 255);
             ftext_over_c(w / 2, (h - 39) / 2, p->toast, 30, YELLOW, 0x000000, 0);

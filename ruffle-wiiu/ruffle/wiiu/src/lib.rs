@@ -382,6 +382,15 @@ pub extern "C" fn rw_setting(name: *const u8, name_len: u32, value: *const u8, v
     now.len() as u32
 }
 
+/// The code of the Jackbox room this console hosts into `out` (at most `cap` bytes); returns its length (0: none).
+#[unsafe(no_mangle)]
+pub extern "C" fn rw_room_code(out: *mut u8, cap: u32) -> u32 {
+    let code = net::ROOM_CODE.lock().unwrap().clone();
+    let n = code.len().min(cap as usize);
+    unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), out, n) };
+    n as u32
+}
+
 /// Drawing statistics since the last call, into out[0..8] (see filters::ST_*).
 #[unsafe(no_mangle)]
 pub extern "C" fn rw_render_stats(out: *mut u32) {
