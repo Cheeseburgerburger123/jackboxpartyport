@@ -8,6 +8,8 @@
 //
 //     gamepad/<game>_logo.png (or .jpg)   the logo at the top, e.g. gamepad/quiplash3_logo.png
 //     gamepad/<game>_font.ttf (or .otf)   the lettering, e.g. gamepad/quiplash3_font.ttf
+//     gamepad/<game>_font_big.ttf         the title and the room code (else the lettering's)
+//     gamepad/<game>_font_button.ttf      the buttons' labels (else the lettering's)
 //
 // and a background video: the one the game itself opens with "lobby" in its name. gamepad.txt next to the .swf can
 // name others, one section per game:
@@ -16,6 +18,8 @@
 //     video = games/quiplash3/<wherever it is>/quiplash3_bg_lobby.flv
 //     logo = gamepad/quiplash3_logo.png
 //     font = gamepad/quiplash3_font.ttf
+//     font_big = gamepad/quiplash3_font_big.ttf
+//     font_button = gamepad/quiplash3_font_button.ttf
 //     title = Quiplash 3
 //
 // (Nothing is searched for: walking the game's folders on the SD card held up the game's own file reads by seconds.)
@@ -104,7 +108,7 @@ static uint8_t* g_logo;
 static int g_logo_w, g_logo_h;
 static char g_video[400];     // the background video playing (a host path)
 static int g_video_from_config;
-static unsigned char* g_font;  // the game's font file, or NULL
+static unsigned char* g_font[UI_PAD_FONTS]; // the game's font files (by UI_PAD_FONT_*), or NULL
 static char g_room[16];        // the room's code, "" before there is one
 static OSTime g_room_polled;
 static uint8_t g_qr[177 * 177];
@@ -118,8 +122,21 @@ typedef struct {
     char video[400], title[64];
     uint8_t* logo;
     int logo_w, logo_h;
-    unsigned char* font;
+    unsigned char* font[UI_PAD_FONTS];
 } ArtJob;
+
+static const char* const FONT_KEYS[UI_PAD_FONTS] = { "font", "font_big", "font_button" };
+
+static void set_fonts(void) {
+    for (int k = 0; k < UI_PAD_FONTS; k++) ui_set_pad_font_kind(k, g_font[k]);
+}
+
+static void free_fonts(unsigned char** f) {
+    for (int k = 0; k < UI_PAD_FONTS; k++) {
+        free(f[k]);
+        f[k] = NULL;
+    }
+}
 
 static ArtJob g_job;
 static volatile int g_job_state; // 0 idle, 1 asked, 2 done (main takes the result)
@@ -149,7 +166,7 @@ static void trim(char* s) {
 }
 
 // gamepad.txt's lines for this game (section "menu" for the pack's menu).
-static void read_config(ArtJob* j, char* logo, size_t logo_n, char* font, size_t font_n) {
+static void read_config(ArtJob* j, char* logo, size_t logo_n, char (*font)[400]) {
     char path[400];
     snprintf(path, sizeof(path), "%s/gamepad.txt", j->folder);
     FILE* f = fopen(path, "r");
@@ -176,7 +193,8 @@ static void read_config(ArtJob* j, char* logo, size_t logo_n, char* font, size_t
         trim(val);
         if (!strcasecmp(key, "video")) snprintf(j->video, sizeof(j->video), "%s", val);
         else if (!strcasecmp(key, "logo")) snprintf(logo, logo_n, "%s", val);
-        else if (!strcasecmp(key, "font")) snprintf(font, font_n, "%s", val);
+        for (int k = 0; k < UI_PAD_FONTS; k++)
+            if (!strcasecmp(key, FONT_KEYS[k])) snprintf(font[k], 400, "%s", val);
         else if (!strcasecmp(key, "title")) snprintf(j->title, sizeof(j->title), "%s", val);
     }
     fclose(f);
@@ -256,16 +274,21 @@ static unsigned char* read_file(const char* path, uint32_t max) {
 }
 
 static void find_art(ArtJob* j) {
-    char logo[400] = "", font[400] = "";
+    char logo[400] = "", font[UI_PAD_FONTS][400] = { "" };
     j->video[0] = 0;
     j->title[0] = 0;
     j->logo = NULL;
-    j->font = NULL;
-    read_config(j, logo, sizeof(logo), font, sizeof(font));
+    for (int k = 0; k < UI_PAD_FONTS; k++) j->font[k] = NULL;
+    read_config(j, logo, sizeof(logo), font);
     static const char* const LOGO_ENDS[] = { "_logo.png", "_logo.jpg", NULL };
-    static const char* const FONT_ENDS[] = { "_font.ttf", "_font.otf", NULL };
+    static const char* const FONT_ENDS[UI_PAD_FONTS][3] = {
+        { "_font.ttf", "_font.otf", NULL },
+        { "_font_big.ttf", "_font_big.otf", NULL },
+        { "_font_button.ttf", "_font_button.otf", NULL },
+    };
     if (!logo[0]) default_file(j, LOGO_ENDS, logo, sizeof(logo));
-    if (!font[0]) default_file(j, FONT_ENDS, font, sizeof(font));
+    for (int k = 0; k < UI_PAD_FONTS; k++)
+        if (!font[k][0]) default_file(j, FONT_ENDS[k], font[k], sizeof(font[k]));
     if (logo[0]) {
         char full[700];
         snprintf(full, sizeof(full), "%s/%s", j->folder, logo);
@@ -280,11 +303,12 @@ static void find_art(ArtJob* j) {
             logf_pad(1, "GamePad: couldn't load the logo %s (%s)", logo, stbi_failure_reason());
         }
     }
-    if (font[0]) {
+    for (int k = 0; k < UI_PAD_FONTS; k++) {
+        if (!font[k][0]) continue;
         char full[700];
-        snprintf(full, sizeof(full), "%s/%s", j->folder, font);
-        j->font = read_file(full, 16u << 20);
-        logf_pad(j->font ? 2 : 1, j->font ? "GamePad: font %s" : "GamePad: couldn't load the font %s", font);
+        snprintf(full, sizeof(full), "%s/%s", j->folder, font[k]);
+        j->font[k] = read_file(full, 16u << 20);
+        logf_pad(j->font[k] ? 2 : 1, j->font[k] ? "GamePad: font %s" : "GamePad: couldn't load the font %s", font[k]);
     }
 }
 
@@ -682,7 +706,7 @@ static void redraw(const UiPad* p) {
     for (const char* s = p->room; s && *s; s++) MIX(*s);
     MIX(p->room_hidden);
     MIX(p->qr_size);
-    MIX((uintptr_t)g_font);
+    for (int k = 0; k < UI_PAD_FONTS; k++) MIX((uintptr_t)g_font[k]);
 #undef MIX
     if (key == g_drawn_key && g_overlay_shown) return;
     g_drawn_key = key;
@@ -749,9 +773,8 @@ void gamepad_stop(void) {
     g_canvas = NULL;
     free(g_logo);
     g_logo = NULL;
-    ui_set_pad_font(NULL);
-    free(g_font);
-    g_font = NULL;
+    for (int k = 0; k < UI_PAD_FONTS; k++) ui_set_pad_font_kind(k, NULL);
+    free_fonts(g_font);
     g_video[0] = 0;
     g_video_from_config = 0;
     g_room[0] = 0;
@@ -832,10 +855,10 @@ static void art_frame(void) {
             g_logo = g_job.logo;
             g_logo_w = g_job.logo_w;
             g_logo_h = g_job.logo_h;
-            ui_set_pad_font(NULL);
-            free(g_font);
-            g_font = g_job.font;
-            ui_set_pad_font(g_font);
+            for (int k = 0; k < UI_PAD_FONTS; k++) ui_set_pad_font_kind(k, NULL);
+            free_fonts(g_font);
+            for (int k = 0; k < UI_PAD_FONTS; k++) g_font[k] = g_job.font[k];
+            set_fonts();
             if (g_job.title[0]) snprintf(g_title, sizeof(g_title), "%s", g_job.title);
             g_video_from_config = g_job.video[0] != 0;
             if (g_video_from_config) {
@@ -845,10 +868,10 @@ static void art_frame(void) {
             }
         } else {
             free(g_job.logo);
-            free(g_job.font);
+            free_fonts(g_job.font);
         }
         g_job.logo = NULL;
-        g_job.font = NULL;
+        for (int k = 0; k < UI_PAD_FONTS; k++) g_job.font[k] = NULL;
         __sync_synchronize();
         g_job_state = 0;
     }

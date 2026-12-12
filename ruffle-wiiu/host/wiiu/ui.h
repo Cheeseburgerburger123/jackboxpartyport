@@ -128,6 +128,10 @@ typedef struct {
 // The GamePad screen's lettering: a TrueType / OpenType font file's bytes (kept by the caller), or NULL for the
 // menu's own.
 void ui_set_pad_font(const unsigned char* ttf);
+// The game's fonts by kind (the TTF/OTF data must stay valid while set; NULL = none): the main text, the big text
+// (the title and the room code) and the buttons' labels. A kind without its own font uses the main text's.
+enum { UI_PAD_FONT_TEXT, UI_PAD_FONT_BIG, UI_PAD_FONT_BUTTON, UI_PAD_FONTS };
+void ui_set_pad_font_kind(int kind, const unsigned char* ttf);
 // Controls: volume k's minus is UI_PAD_VOL + 2k, its plus UI_PAD_VOL + 2k + 1; switch k is UI_PAD_SW + k.
 #define UI_PAD_VOL 100
 #define UI_PAD_SW 200

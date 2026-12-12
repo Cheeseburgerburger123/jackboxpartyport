@@ -1917,11 +1917,26 @@ void ui_draw_osk_tab(uint8_t* canvas, int open) {
 #define STBTT_STATIC
 #include "stb_truetype.h"
 
-static stbtt_fontinfo g_pad_font;
+// The game's fonts, one per kind of text (UI_PAD_FONT_*); a kind without its own uses the main text's.
+static stbtt_fontinfo g_pad_fonts[UI_PAD_FONTS];
+static int g_pad_fonts_on[UI_PAD_FONTS];
+static stbtt_fontinfo g_pad_font; // (the one in use)
 static int g_pad_font_on;
 
+static void use_font(int kind) {
+    if (kind < 0 || kind >= UI_PAD_FONTS || !g_pad_fonts_on[kind]) kind = UI_PAD_FONT_TEXT;
+    g_pad_font_on = g_pad_fonts_on[kind];
+    if (g_pad_font_on) g_pad_font = g_pad_fonts[kind];
+}
+
+void ui_set_pad_font_kind(int kind, const unsigned char* ttf) {
+    if (kind < 0 || kind >= UI_PAD_FONTS) return;
+    g_pad_fonts_on[kind] = ttf && stbtt_InitFont(&g_pad_fonts[kind], ttf, stbtt_GetFontOffsetForIndex(ttf, 0));
+    use_font(UI_PAD_FONT_TEXT);
+}
+
 void ui_set_pad_font(const unsigned char* ttf) {
-    g_pad_font_on = ttf && stbtt_InitFont(&g_pad_font, ttf, stbtt_GetFontOffsetForIndex(ttf, 0));
+    ui_set_pad_font_kind(UI_PAD_FONT_TEXT, ttf);
 }
 
 // The game's font at about the size Chewy has at px (its letters are a little bigger for the size).
@@ -2066,7 +2081,9 @@ static void pad_button(int id, int w, int h, uint32_t rgb, const char* label, in
     rrect_a(r[0] + 3, r[1] + 4, r[2], r[3], r[3] / 3, 0x000000, 120);
     rrect_a(r[0], r[1], r[2], r[3], r[3] / 3, lit ? WHITE : rgb, 255);
     if (lit) rrect_a(r[0] + 4, r[1] + 4, r[2] - 8, r[3] - 8, (r[3] - 8) / 3, rgb, 255);
+    use_font(UI_PAD_FONT_BUTTON);
     ftext_over_c(r[0] + r[2] / 2, r[1] + (r[3] - px * 13 / 10) / 2, label, px, WHITE, 0x000000, 0);
+    use_font(UI_PAD_FONT_TEXT);
 }
 
 void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
@@ -2100,8 +2117,10 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
             char t[48];
             snprintf(t, sizeof(t), "%s", p->title);
             int px = 60;
+            use_font(UI_PAD_FONT_BIG);
             while (px > 30 && pad_text_w(t, px) > w - 320) px -= 4;
             ftext_over(24, (PAD_TOP - px * 13 / 10) / 2, t, px, YELLOW, 0x000000, 4);
+            use_font(UI_PAD_FONT_TEXT);
         }
         pad_button(UI_PAD_SHOW_GAME, w, h, darker(BLUE, 85), "Show the game here", 24, p->pressed == UI_PAD_SHOW_GAME);
         // The settings, when the game has them.
@@ -2152,8 +2171,10 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
                     ftext_over_c(cx, PAD_TOP + 36, "jackbox.tv", 22, WHITE, 0x000000, 0);
                 }
                 int px = 76;
+                use_font(UI_PAD_FONT_BIG);
                 while (px > 30 && pad_text_w(p->room, px) > col_w - 8) px -= 4;
                 ftext_over_c(cx, PAD_TOP + 70 + (76 - px) / 2, p->room, px, YELLOW, 0x000000, 3);
+                use_font(UI_PAD_FONT_TEXT);
                 ftext_over_c(cx, PAD_TOP + 176, "Room code", 24, WHITE, 0x000000, 0);
             }
             if (show_qr) {
