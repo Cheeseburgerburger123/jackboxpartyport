@@ -99,6 +99,11 @@ static int g_polls;
 
 static int g_settings;      // the settings page is open (else the main page)
 static int g_only_master;   // the game applies only the main volume (Drawful 2: its others are never used)
+static int g_room_tv;       // the hidden code was shown on the TV too (Space): Space again hides it there
+static int g_room_keep;     // "Don't auto hide": a shown code stays
+static char g_phase[40];    // what the room's phones show ("" or "lobby": the game is in its lobby)
+static uint32_t g_picker_serial = 0xffffffffu;
+static char g_picker[64];   // the game the pack's picker shows, or ""
 static uint32_t g_key_up;   // a key tapped for the game, let go at g_key_at + 120 ms (0: none)
 static OSTime g_key_at;
 
@@ -254,6 +259,14 @@ static int exists(const char* path) {
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
+// gamepad/<name>_video.flv (a game's background loop, or "menu"'s) into out as a host path, if it's there; 0 if not.
+static int game_video(const char* name, char* out, size_t n) {
+    snprintf(out, n, "%s/gamepad/%s_video.flv", g_folder, name);
+    if (exists(out)) return 1;
+    out[0] = 0;
+    return 0;
+}
+
 // The first of gamepad/<name><ends[i]> that exists, into out (from the game's folder); 0 if none.
 static int default_file(const ArtJob* j, const char* const* ends, char* out, size_t n) {
     for (int i = 0; ends[i]; i++) {
@@ -371,6 +384,7 @@ typedef struct {
     // when it may run
     OSTime allowed_since, denied_since, retry_at;
     int allowed;
+    int small; // at most 480x272: cheap enough to play while the game is busy, and shown at full size
 } Flv;
 
 static Flv g_v;
@@ -471,7 +485,8 @@ static int flv_open(Flv* v, const char* path) {
     }
     fseek(v->f, v->data_at, SEEK_SET);
     v->need_key = 1;
-    logf_pad(2, "GamePad: background video %dx%d", v->w, v->h);
+    v->small = v->w * v->h <= 480 * 272;
+    logf_pad(2, "GamePad: background video %dx%d%s", v->w, v->h, v->small ? " (small: plays even while the game is busy)" : "");
     return 1;
 }
 
@@ -532,7 +547,7 @@ static void flv_decode(Flv* v, int convert) {
         n += l + 4;
         at += l;
     }
-    if (gfx_h264_decode_ex(v->dec, convert ? v->tex : 0, v->annex, n, 1) && convert) v->has_picture = 1;
+    if (gfx_h264_decode_ex(v->dec, convert ? v->tex : 0, v->annex, n, !v->small) && convert) v->has_picture = 1;
     v->decoded++;
 }
 
@@ -550,7 +565,8 @@ static void video_step(float logic_ms) {
     Flv* v = &g_v;
     if (!v->f || v->broken) return;
     OSTime now = OSGetSystemTime();
-    const char* why = logic_ms > 18.0f ? "the game is busy" : gfx_gpu_short_recent() ? "GPU memory is short"
+    // (a small video costs a few ms a second: it may play beside a busy game, as on a pack's picker)
+    const char* why = logic_ms > (v->small ? 90.0f : 18.0f) ? "the game is busy" : gfx_gpu_short_recent() ? "GPU memory is short"
                     : gfx_gx2_heap_tight() ? "memory is short" : NULL;
     int allowed = why == NULL;
     if (allowed != v->allowed) {
@@ -577,7 +593,8 @@ static void video_step(float logic_ms) {
             return;
         }
         if (!v->tex) {
-            v->tex = gfx_tex_create((uint32_t)v->w / 2, (uint32_t)v->h / 2, NULL, 0);
+            int d = v->small ? 1 : 2;
+            v->tex = gfx_tex_create((uint32_t)(v->w / d), (uint32_t)(v->h / d), NULL, 0);
             v->tex_serial = gfx_tex_serial(v->tex);
         }
         v->need_key = 1;
@@ -667,14 +684,19 @@ static void press(int id) {
         g_sw[k] = read_setting(SW_NAME[k], 0);
     } else if (id == UI_PAD_ROOM) {
         g_room_shown = OSGetSystemTime();
-        tap_key(' '); // (the game shows its code on the TV for a while too)
+        g_room_keep = 0;
+        if (!g_room_tv) tap_key(' '); // (the game shows its code on the TV too, until Space again)
+        g_room_tv = 1;
+    } else if (id == UI_PAD_KEEP) {
+        g_room_keep = !g_room_keep;
+        g_room_shown = OSGetSystemTime(); // (unticked: hidden again a while from now)
     } else if (id == UI_PAD_SETTINGS) {
         g_settings = 1;
     } else if (id == UI_PAD_BACK) {
         g_settings = 0;
     } else if (id == UI_PAD_TV_SETTINGS) {
         g_settings = 0;
-        tap_key(RW_KEY_TAB); // (the game's own settings menu)
+        tap_key(RW_KEY_TAB); // (the game's own settings menu: Tab opens it in a lobby)
     } else if (id == UI_PAD_CONTROLLER) {
         g_toast = "Coming in a later build!";
         g_toast_at = OSGetSystemTime();
@@ -710,7 +732,10 @@ static void fill_view(UiPad* p) {
     p->pressed = g_pressed;
     p->toast = g_toast;
     p->room = g_room;
-    p->room_hidden = g_sw[2] == 1 && (!g_room_shown || ms_since(g_room_shown) > 8000); // (HideRoomCode)
+    p->room_hidden = g_sw[2] == 1 && !g_room_tv; // (HideRoomCode)
+    p->room_revealed = g_sw[2] == 1 && g_room_tv;
+    p->room_keep = g_room_keep;
+    p->tv_settings = g_room[0] && (!g_phase[0] || !strcmp(g_phase, "lobby"));
     p->qr = g_qr;
     p->qr_size = g_qr_size;
 }
@@ -734,6 +759,8 @@ static void redraw(const UiPad* p) {
     for (int k = 0; k < UI_PAD_SWITCHES; k++) MIX(p->sw[k] + 3);
     for (const char* s = p->room; s && *s; s++) MIX(*s);
     MIX(p->room_hidden);
+    MIX(p->room_revealed * 2 + p->room_keep);
+    MIX(p->tv_settings);
     MIX(p->qr_size);
     for (int k = 0; k < UI_PAD_FONTS; k++) MIX((uintptr_t)g_font[k]);
 #undef MIX
@@ -797,17 +824,8 @@ void gamepad_start(const char* swf_path, const char* title) {
     g_lobby = 0;
     char unused[8];
     g_video_serial_base = rw_core_video_hint(unused, sizeof(unused));
-    // The background outside a game's lobby: gamepad/menu_video.flv, else the loader's intro (the Jackbox Games one).
-    static const char* const MENU_VIDEOS[] = { "gamepad/menu_video.flv", "videos/developerintro.flv", NULL };
-    g_menu_video[0] = 0;
-    for (int i = 0; MENU_VIDEOS[i]; i++) {
-        char full[720];
-        snprintf(full, sizeof(full), "%s/%s", g_folder, MENU_VIDEOS[i]);
-        if (exists(full)) {
-            snprintf(g_menu_video, sizeof(g_menu_video), "%s", full);
-            break;
-        }
-    }
+    // The background outside a game's lobby: gamepad/menu_video.flv (if there is one).
+    game_video("menu", g_menu_video, sizeof(g_menu_video));
     snprintf(g_title, sizeof(g_title), "%s", g_pack_title);
     g_hint_serial = 0xffffffffu; // (the menu's art is looked for once the game turns out to be a Jackbox one)
     g_game[0] = 0;
@@ -835,6 +853,10 @@ void gamepad_stop(void) {
     g_key_up = 0; // (the game is gone: nothing to let go of)
     g_room[0] = 0;
     g_room_polled = g_room_shown = 0;
+    g_room_tv = g_room_keep = 0;
+    g_phase[0] = 0;
+    g_picker[0] = 0;
+    g_picker_serial = 0xffffffffu;
     g_qr_size = 0;
     g_toast = NULL;
     g_touching = g_touch_ours = 0;
@@ -876,13 +898,20 @@ static void video_from_game(void) {
 }
 
 static void room_frame(void) {
+    // A code shown with a tap hides again after 8 s (unless kept), on the TV too.
+    if (g_room_tv && !g_room_keep && ms_since(g_room_shown) > 8000) {
+        if (g_room[0] && (!g_phase[0] || !strcmp(g_phase, "lobby"))) tap_key(' '); // (Space only means that there)
+        g_room_tv = 0;
+    }
     if (g_room_polled && ms_since(g_room_polled) < 1000) return;
     g_room_polled = OSGetSystemTime();
+    if (rw_core_room_phase(g_phase, sizeof(g_phase)) < 0) g_phase[0] = 0;
     char code[16];
     if (rw_core_room_code(code, sizeof(code)) < 0) code[0] = 0;
     if (!strcmp(code, g_room)) return;
     snprintf(g_room, sizeof(g_room), "%s", code);
     g_qr_size = 0;
+    g_room_tv = g_room_keep = 0; // (a new room starts with its code as the game shows it)
     if (!code[0]) return;
     logf_pad(2, "GamePad: room %s", code);
     // (Just the page: jackbox.tv doesn't fill in a code from the link, so players type the one shown here.)
@@ -895,22 +924,41 @@ static void room_frame(void) {
     }
 }
 
+// The game the pack's picker shows changed (it plays that game's tutorial video on the TV): its background loop
+// on the GamePad, gamepad/<game>_video.flv, else the menu's.
+static void picker_frame(void) {
+    char name[64];
+    uint32_t serial = rw_core_picker_hint(name, sizeof(name));
+    if (serial == g_picker_serial) return;
+    g_picker_serial = serial;
+    snprintf(g_picker, sizeof(g_picker), "%s", name);
+    if (g_game[0] || g_lobby || g_video_from_config) return; // (in a game: its own)
+    char gv[400];
+    if (g_picker[0] && game_video(g_picker, gv, sizeof(gv))) set_video(gv);
+    else set_video(g_menu_video);
+}
+
 static void art_frame(void) {
     if (!g_jackbox) return;
     // The game of the pack being played changed: look for its art.
     char game[64];
     uint32_t serial = rw_core_game_hint(game, sizeof(game));
+    if (!strcmp(game, "picker")) game[0] = 0; // (a pack's picker is the pack's menu, with the menu's art)
     if (serial != g_hint_serial && g_job_state == 0) {
         g_hint_serial = serial;
         snprintf(g_game, sizeof(g_game), "%s", game);
         if (game[0]) pretty_name(game, g_title, sizeof(g_title));
         else snprintf(g_title, sizeof(g_title), "%s", g_pack_title);
-        // A new game (or one picked on the pack's menu): the menu's background until it opens its lobby video.
+        // A new game (or back to the pack's menu): its own loop (gamepad/<game>_video.flv), else the menu's, until
+        // it opens its lobby video.
         char unused[8];
         g_video_serial_base = rw_core_video_hint(unused, sizeof(unused));
         g_lobby = 0;
         g_video_from_config = 0;
-        set_video(g_menu_video);
+        char gv[400];
+        if (!g_game[0] && g_picker[0] && game_video(g_picker, gv, sizeof(gv))) set_video(gv);
+        else if (g_game[0] && game_video(g_game, gv, sizeof(gv))) set_video(gv);
+        else set_video(g_menu_video);
         ask_art();
     }
     if (g_job_state == 2) {
@@ -947,6 +995,7 @@ int gamepad_frame(const VPADStatus* vs, float logic_ms) {
     if (!g_polled || ms_since(g_polled) >= 2000) poll_settings();
     art_frame();
     if (g_jackbox) {
+        picker_frame();
         video_from_game();
         room_frame();
         video_step(logic_ms);

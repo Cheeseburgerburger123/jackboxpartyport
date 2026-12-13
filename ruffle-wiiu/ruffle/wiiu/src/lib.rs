@@ -391,6 +391,15 @@ pub extern "C" fn rw_room_code(out: *mut u8, cap: u32) -> u32 {
     n as u32
 }
 
+/// What the room's phones were last told to show (see net::ROOM_PHASE), into out; returns its length.
+#[unsafe(no_mangle)]
+pub extern "C" fn rw_room_phase(out: *mut u8, cap: u32) -> u32 {
+    let phase = net::ROOM_PHASE.lock().unwrap().clone();
+    let n = phase.len().min(cap as usize);
+    unsafe { std::ptr::copy_nonoverlapping(phase.as_ptr(), out, n) };
+    n as u32
+}
+
 /// Drawing statistics since the last call, into out[0..8] (see filters::ST_*).
 #[unsafe(no_mangle)]
 pub extern "C" fn rw_render_stats(out: *mut u32) {

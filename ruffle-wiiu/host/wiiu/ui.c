@@ -2041,6 +2041,7 @@ static void pad_rect(int id, int w, int h, int* r) {
     else if (id == UI_PAD_SETTINGS) { rw = 250; rh = 58; x = 14; y = h - rh - 10; }
     else if (id == UI_PAD_CONTROLLER) { rw = w - 28 - 262; rh = 58; x = 14 + 262; y = h - rh - 10; }
     else if (id == UI_PAD_TV_SETTINGS) { rw = w - 28; rh = 58; x = 14; y = h - rh - 10; }
+    else if (id == UI_PAD_KEEP) { rw = 300; rh = 44; x = 40 + 220 - rw / 2; y = PAD_TOP + 172; }
     else if (id == UI_PAD_ROOM) { rw = 260; rh = 96; x = 40 + 220 - rw / 2; y = PAD_TOP + 66; }
     else if (id >= UI_PAD_SW) { rw = 104; rh = 40; x = w - rw - 26; y = PAD_SW_Y(id - UI_PAD_SW); }
     else if (id >= UI_PAD_VOL) {
@@ -2061,10 +2062,11 @@ int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y) {
             if (p->vol[k] >= 0) { ids[n++] = UI_PAD_VOL + 2 * k; ids[n++] = UI_PAD_VOL + 2 * k + 1; }
         for (int k = 0; k < UI_PAD_SWITCHES; k++)
             if (p->sw[k] >= 0) ids[n++] = UI_PAD_SW + k;
-        ids[n++] = UI_PAD_TV_SETTINGS;
+        if (p->tv_settings) ids[n++] = UI_PAD_TV_SETTINGS;
         ids[n++] = UI_PAD_BACK;
     } else {
         if (p->room && p->room[0] && p->room_hidden) ids[n++] = UI_PAD_ROOM;
+        if (p->room && p->room[0] && p->room_revealed) ids[n++] = UI_PAD_KEEP;
         ids[n++] = UI_PAD_SETTINGS;
         ids[n++] = UI_PAD_CONTROLLER;
         ids[n++] = UI_PAD_SHOW_GAME;
@@ -2156,8 +2158,9 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
                 pad_button(UI_PAD_SW + k, w, h, p->sw[k] ? darker(GREEN, 80) : 0x505050, p->sw[k] ? "ON" : "OFF", 26,
                            p->pressed == UI_PAD_SW + k);
             }
-            pad_button(UI_PAD_TV_SETTINGS, w, h, darker(PURPLE, 80), "Show settings on TV instead", 34,
-                       p->pressed == UI_PAD_TV_SETTINGS);
+            if (p->tv_settings) // (Tab opens the game's own settings only in its lobby)
+                pad_button(UI_PAD_TV_SETTINGS, w, h, darker(PURPLE, 80), "Show settings on TV instead", 34,
+                           p->pressed == UI_PAD_TV_SETTINGS);
         } else {
             pad_button(UI_PAD_SHOW_GAME, w, h, darker(BLUE, 85), "Show the game here", 24, p->pressed == UI_PAD_SHOW_GAME);
             if (room) {
@@ -2176,7 +2179,22 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
                     while (px > 30 && pad_text_w(p->room, px) > 420) px -= 4;
                     ftext_over_c(cx, PAD_TOP + 58 + (96 - px) / 2, p->room, px, YELLOW, 0x000000, 4);
                     use_font(UI_PAD_FONT_TEXT);
-                    ftext_over_c(cx, PAD_TOP + 180, "Room code", 26, WHITE, 0x000000, 0);
+                    if (p->room_revealed) {
+                        // "Don't auto hide": a box and its words, all one control.
+                        int r[4];
+                        pad_rect(UI_PAD_KEEP, w, h, r);
+                        int lit = p->pressed == UI_PAD_KEEP, bs = 32, bx = r[0] + 10, by = r[1] + (r[3] - bs) / 2;
+                        rrect_a(bx, by, bs, bs, 8, lit ? YELLOW : WHITE, 255);
+                        rrect_a(bx + 4, by + 4, bs - 8, bs - 8, 6, p->room_keep ? darker(GREEN, 80) : 0x202020, 255);
+                        if (p->room_keep)
+                            for (int t = 0; t < 4; t++) { // a tick
+                                for (int i = 0; i < 7; i++) rect(bx + 8 + i, by + 15 + i + t - 2, 2, 2, WHITE, 255);
+                                for (int i = 0; i < 13; i++) rect(bx + 14 + i, by + 21 - i + t - 2, 2, 2, WHITE, 255);
+                            }
+                        ftext_over(bx + bs + 12, r[1] + (r[3] - 26 * 13 / 10) / 2, "Don't auto hide", 26, WHITE, 0x000000, 0);
+                    } else {
+                        ftext_over_c(cx, PAD_TOP + 180, "Room code", 26, WHITE, 0x000000, 0);
+                    }
                 }
                 if (show_qr) {
                     int qs = (panel_h - 24) / mods;

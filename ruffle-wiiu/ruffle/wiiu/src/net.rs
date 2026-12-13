@@ -112,11 +112,15 @@ struct WsTap {
 
 /// The room code of the Jackbox room this console hosts, or "" (the GamePad screen shows it).
 pub static ROOM_CODE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// What the room's phones were last told to show ("kind" of the last player screen the game sent: "lobby",
+/// "writing", "voting", "waiting", "postGame" …), or "" before any (an empty lobby).
+pub static ROOM_PHASE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 impl Drop for WsTap {
     fn drop(&mut self) {
         if self.room {
             ROOM_CODE.lock().unwrap().clear();
+            ROOM_PHASE.lock().unwrap().clear();
         }
     }
 }
@@ -150,6 +154,7 @@ impl WsTap {
                 if let Some(code) = first.split("/rooms/").nth(1).and_then(|r| r.split('/').next()) {
                     if !code.is_empty() && code.len() <= 8 && code.chars().all(|c| c.is_ascii_alphanumeric()) {
                         *ROOM_CODE.lock().unwrap() = code.to_ascii_uppercase();
+                        ROOM_PHASE.lock().unwrap().clear();
                         self.room = true;
                     }
                 }
@@ -228,6 +233,9 @@ impl WsTap {
             0 | 1 if rsv1 => "compressed".to_string(),
             0 | 1 => {
                 let text = String::from_utf8_lossy(&body);
+                if self.room && self.dir == "out" {
+                    note_phase(&text);
+                }
                 let mut s: String = text.chars().take(WS_LOG_CHARS).collect();
                 if text.chars().count() > WS_LOG_CHARS || shown < len as usize {
                     s.push_str(" …");
@@ -246,6 +254,26 @@ impl WsTap {
         let part = if !fin || opcode == 0 { " (part)" } else { "" };
         host::log(2, &format!("ws {} {len} B{part}: {what}", self.dir));
         Some(total)
+    }
+}
+
+/// A player screen in a message the host sends ({"kind":"lobby", …}) is the room's phase (the audience's "Logo"
+/// screen isn't).
+fn note_phase(text: &str) {
+    const KEY: &str = "\"kind\":\"";
+    let mut rest = text;
+    while let Some(i) = rest.find(KEY) {
+        rest = &rest[i + KEY.len()..];
+        let Some(end) = rest.find('"') else { return };
+        let kind = &rest[..end];
+        if !kind.is_empty() && kind.len() <= 32 && kind != "Logo" {
+            let mut phase = ROOM_PHASE.lock().unwrap();
+            if phase.as_str() != kind {
+                host::log(2, &format!("room: phones now show {kind}"));
+                *phase = kind.to_string();
+            }
+            return;
+        }
     }
 }
 

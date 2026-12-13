@@ -123,6 +123,9 @@ typedef struct {
     // "Hide room code" is on, and a QR code (size x size, 1 = dark).
     const char* room;
     int room_hidden;
+    int room_revealed;          // the hidden code is shown for a while (a tap): with a "Don't auto hide" box
+    int room_keep;              // that box is ticked
+    int tv_settings;            // the game is in its lobby: "Show settings on TV instead" works (Tab)
     const uint8_t* qr;
     int qr_size;
 } UiPad;
@@ -143,5 +146,6 @@ void ui_set_pad_font_kind(int kind, const unsigned char* ttf);
 #define UI_PAD_SETTINGS 304
 #define UI_PAD_TV_SETTINGS 305
 #define UI_PAD_BACK 306
+#define UI_PAD_KEEP 307 // ("Don't auto hide" under a shown room code)
 void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p);
 int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y); // the control at (x, y), or -1

@@ -38,6 +38,8 @@ static uint32_t g_game_hint_serial;
 static void note_game_hint(const char* path);
 static char g_video_hint[400];
 static uint32_t g_video_hint_serial;
+static char g_picker_hint[64]; // the game a pack's picker shows (from its video games/Picker/…/picker<game>.flv)
+static uint32_t g_picker_hint_serial;
 static char g_video_logged[400]; // (the last video the game opened, as logged)
 
 void rw_core_set_content(const char* dir) {
@@ -1078,6 +1080,10 @@ int rw_core_reset(void) {
     reset_fds();
     g_video_hint[0] = 0;
     g_video_logged[0] = 0;
+    if (g_picker_hint[0]) {
+        g_picker_hint[0] = 0;
+        g_picker_hint_serial++;
+    }
     if (g_game_hint[0]) { // (a new game starts with no game of a pack picked)
         g_game_hint[0] = 0;
         g_game_hint_serial++;
@@ -1206,6 +1212,22 @@ int rw_core_room_code(char* out, uint32_t cap) {
     return (int)n;
 }
 
+int rw_core_room_phase(char* out, uint32_t cap) {
+    TRY(0);
+    uint32_t p = w2c_flashplayer_rw_alloc(&g_inst, 40);
+    uint32_t n = w2c_flashplayer_rw_room_phase(&g_inst, p, 39);
+    if (n >= cap) n = cap - 1;
+    copy_out(out, p, n);
+    out[n] = 0;
+    w2c_flashplayer_rw_free(&g_inst, p, 40);
+    return (int)n;
+}
+
+uint32_t rw_core_picker_hint(char* out, uint32_t cap) {
+    snprintf(out, cap, "%s", g_picker_hint);
+    return g_picker_hint_serial;
+}
+
 uint32_t rw_core_game_hint(char* out, uint32_t cap) {
     snprintf(out, cap, "%s", g_game_hint);
     return g_game_hint_serial;
@@ -1223,6 +1245,16 @@ static void note_game_hint(const char* path) {
             char m[460];
             snprintf(m, sizeof(m), "video: opened %s", path);
             plat_log(2, m);
+        }
+        if (!strncasecmp(base, "picker", 6) && strlen(base) - 4 > 6 && strlen(base) - 4 - 6 < sizeof(g_picker_hint)) {
+            char name[sizeof(g_picker_hint)];
+            size_t k = strlen(base) - 4 - 6;
+            for (size_t i = 0; i < k; i++) name[i] = (char)tolower((unsigned char)base[6 + i]);
+            name[k] = 0;
+            if (strcmp(name, g_picker_hint)) {
+                memcpy(g_picker_hint, name, sizeof(name));
+                g_picker_hint_serial++;
+            }
         }
         for (const char* q = base; *q; q++)
             if (!strncasecmp(q, "lobby", 5)) {

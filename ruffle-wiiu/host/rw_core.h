@@ -133,6 +133,12 @@ uint32_t rw_core_game_hint(char* out, uint32_t cap);
 uint32_t rw_core_video_hint(char* out, uint32_t cap);
 // The code of the Jackbox room this console hosts (0 length: none).
 int rw_core_room_code(char* out, uint32_t cap);
+// What the room's phones were last told to show: "lobby", "writing", "voting", "waiting", "postGame" … ("" before
+// any: an empty lobby).
+int rw_core_room_phase(char* out, uint32_t cap);
+// The game a pack's picker is showing (lower case, from the video it plays for it, "" if none); returns a number
+// that changes each time that changes.
+uint32_t rw_core_picker_hint(char* out, uint32_t cap);
 // Interleaved stereo s16.
 void rw_core_audio(int16_t* out, uint32_t frames);
 uint32_t rw_core_audio_rate(void);
