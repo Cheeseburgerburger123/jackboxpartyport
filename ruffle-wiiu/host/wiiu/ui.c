@@ -2037,9 +2037,11 @@ static void rrect_a(int x, int y, int w, int h, int r, uint32_t rgb, int a) {
 static void pad_rect(int id, int w, int h, int* r) {
     int x = 0, y = 0, rw = 0, rh = 0;
     if (id == UI_PAD_MENU) { rw = 190; rh = 46; x = w - rw - 8; y = 8; }
-    else if (id == UI_PAD_SHOW_GAME) { rw = 250; rh = 52; x = w - rw - 16; y = 18; }
-    else if (id == UI_PAD_CONTROLLER) { rw = w - 28; rh = 58; x = 14; y = h - rh - 10; }
-    else if (id == UI_PAD_ROOM) { rw = 220; rh = 96; x = 482; y = PAD_TOP + 70; }
+    else if (id == UI_PAD_SHOW_GAME || id == UI_PAD_BACK) { rw = 250; rh = 52; x = w - rw - 16; y = 18; }
+    else if (id == UI_PAD_SETTINGS) { rw = 250; rh = 58; x = 14; y = h - rh - 10; }
+    else if (id == UI_PAD_CONTROLLER) { rw = w - 28 - 262; rh = 58; x = 14 + 262; y = h - rh - 10; }
+    else if (id == UI_PAD_TV_SETTINGS) { rw = w - 28; rh = 58; x = 14; y = h - rh - 10; }
+    else if (id == UI_PAD_ROOM) { rw = 260; rh = 96; x = 40 + 220 - rw / 2; y = PAD_TOP + 66; }
     else if (id >= UI_PAD_SW) { rw = 104; rh = 40; x = w - rw - 26; y = PAD_SW_Y(id - UI_PAD_SW); }
     else if (id >= UI_PAD_VOL) {
         int k = (id - UI_PAD_VOL) / 2, plus = (id - UI_PAD_VOL) & 1;
@@ -2051,18 +2053,19 @@ static void pad_rect(int id, int w, int h, int* r) {
 }
 
 int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y) {
-    int ids[1 + 2 * UI_PAD_VOLS + UI_PAD_SWITCHES + 2], n = 0;
+    int ids[4 + 2 * UI_PAD_VOLS + UI_PAD_SWITCHES + 2], n = 0;
     if (p->mirror) {
         ids[n++] = UI_PAD_MENU;
-    } else {
+    } else if (p->settings) {
         for (int k = 0; k < UI_PAD_VOLS; k++)
             if (p->vol[k] >= 0) { ids[n++] = UI_PAD_VOL + 2 * k; ids[n++] = UI_PAD_VOL + 2 * k + 1; }
-        if (p->room && p->room[0]) {
-            if (p->room_hidden) ids[n++] = UI_PAD_ROOM;
-        } else {
-            for (int k = 0; k < UI_PAD_SWITCHES; k++)
-                if (p->sw[k] >= 0) ids[n++] = UI_PAD_SW + k;
-        }
+        for (int k = 0; k < UI_PAD_SWITCHES; k++)
+            if (p->sw[k] >= 0) ids[n++] = UI_PAD_SW + k;
+        ids[n++] = UI_PAD_TV_SETTINGS;
+        ids[n++] = UI_PAD_BACK;
+    } else {
+        if (p->room && p->room[0] && p->room_hidden) ids[n++] = UI_PAD_ROOM;
+        ids[n++] = UI_PAD_SETTINGS;
         ids[n++] = UI_PAD_CONTROLLER;
         ids[n++] = UI_PAD_SHOW_GAME;
     }
@@ -2122,77 +2125,73 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
             ftext_over(24, (PAD_TOP - px * 13 / 10) / 2, t, px, YELLOW, 0x000000, 4);
             use_font(UI_PAD_FONT_TEXT);
         }
-        pad_button(UI_PAD_SHOW_GAME, w, h, darker(BLUE, 85), "Show the game here", 24, p->pressed == UI_PAD_SHOW_GAME);
-        // The settings, when the game has them.
-        int any = 0;
-        for (int k = 0; k < UI_PAD_VOLS; k++) any |= p->vol[k] >= 0;
-        for (int k = 0; k < UI_PAD_SWITCHES; k++) any |= p->sw[k] >= 0;
         int panel_h = h - 10 - 58 - 12 - PAD_TOP;
-        rrect_a(14, PAD_TOP, w - 28, panel_h, 18, 0x000000, 175);
-        if (!any) {
-            ftext_over_c(w / 2, PAD_TOP + panel_h / 2 - 40, "The game's settings show here", 30, WHITE, 0x000000, 0);
-            ftext_over_c(w / 2, PAD_TOP + panel_h / 2 + 4, "once it has loaded.", 30, WHITE, 0x000000, 0);
-        }
-        for (int k = 0; k < UI_PAD_VOLS; k++) {
-            if (p->vol[k] < 0) continue;
-            int y = PAD_VOL_Y(k);
-            ftext_over(30, y - 2, p->vol_label[k], 28, WHITE, 0x000000, 0);
-            pad_button(UI_PAD_VOL + 2 * k, w, h, darker(RED, 85), "-", 34, p->pressed == UI_PAD_VOL + 2 * k);
-            pad_button(UI_PAD_VOL + 2 * k + 1, w, h, darker(GREEN, 75), "+", 34, p->pressed == UI_PAD_VOL + 2 * k + 1);
-            int bx = 186 + PAD_BTN + 10, bw = 420 - 10 - bx, by = y + 8, bh = 22;
-            rrect_a(bx, by, bw, bh, 8, 0x303030, 255);
-            int fill = bw * p->vol[k] / 10;
-            if (fill > 0) rrect_a(bx, by, fill, bh, fill < 16 ? fill / 2 : 8, YELLOW, 255);
-        }
         int room = p->room && p->room[0];
-        if (room) {
-            // The room: where to join, its code, and a QR code that opens the page (on the right, with the words
-            // in the column left of it; the QR is left out while the code is hidden, since it carries the code).
-            int show_qr = p->qr && p->qr_size > 0 && !p->room_hidden;
-            int qs = 1, qside = 0, qx = w - 30, qy = 0, quiet = 2, mods = p->qr_size + quiet * 2;
-            if (show_qr) {
-                qs = 186 / mods;
-                if (qs < 1) qs = 1;
-                qside = qs * mods;
-                qx = w - 30 - qside;
-                qy = PAD_TOP + (panel_h - qside) / 2;
+        if (p->settings) {
+            pad_button(UI_PAD_BACK, w, h, darker(BLUE, 85), "Back", 26, p->pressed == UI_PAD_BACK);
+            // The game's settings (non-volume ones are sent to Jackbox when a room is made: they apply to the next).
+            int any = 0;
+            for (int k = 0; k < UI_PAD_VOLS; k++) any |= p->vol[k] >= 0;
+            for (int k = 0; k < UI_PAD_SWITCHES; k++) any |= p->sw[k] >= 0;
+            rrect_a(14, PAD_TOP, w - 28, panel_h, 18, 0x000000, 175);
+            if (!any) {
+                ftext_over_c(w / 2, PAD_TOP + panel_h / 2 - 40, "The game's settings show here", 30, WHITE, 0x000000, 0);
+                ftext_over_c(w / 2, PAD_TOP + panel_h / 2 + 4, "once it has loaded.", 30, WHITE, 0x000000, 0);
             }
-            int col_l = 476, col_r = show_qr ? qx - 12 : w - 30, cx = (col_l + col_r) / 2, col_w = col_r - col_l;
-            if (p->room_hidden) {
-                cx = 482 + 110;
-                ftext_over_c(cx, PAD_TOP + 14, "Join at jackbox.tv", 24, WHITE, 0x000000, 0);
-                pad_button(UI_PAD_ROOM, w, h, 0x404040, "Tap to show", 26, p->pressed == UI_PAD_ROOM);
-                ftext_over_c(cx, PAD_TOP + 176, "(the room code is hidden)", 20, WHITE, 0x000000, 0);
-            } else {
-                if (pad_text_w("Join at jackbox.tv", 24) <= col_w) {
-                    ftext_over_c(cx, PAD_TOP + 14, "Join at jackbox.tv", 24, WHITE, 0x000000, 0);
+            for (int k = 0; k < UI_PAD_VOLS; k++) {
+                if (p->vol[k] < 0) continue;
+                int y = PAD_VOL_Y(k);
+                ftext_over(30, y - 2, p->vol_label[k], 28, WHITE, 0x000000, 0);
+                pad_button(UI_PAD_VOL + 2 * k, w, h, darker(RED, 85), "-", 34, p->pressed == UI_PAD_VOL + 2 * k);
+                pad_button(UI_PAD_VOL + 2 * k + 1, w, h, darker(GREEN, 75), "+", 34, p->pressed == UI_PAD_VOL + 2 * k + 1);
+                int bx = 186 + PAD_BTN + 10, bw = 420 - 10 - bx, by = y + 8, bh = 22;
+                rrect_a(bx, by, bw, bh, 8, 0x303030, 255);
+                int fill = bw * p->vol[k] / 10;
+                if (fill > 0) rrect_a(bx, by, fill, bh, fill < 16 ? fill / 2 : 8, YELLOW, 255);
+            }
+            for (int k = 0; k < UI_PAD_SWITCHES; k++) {
+                if (p->sw[k] < 0) continue;
+                int y = PAD_SW_Y(k);
+                ftext_over(500, y, p->sw_label[k], 26, WHITE, 0x000000, 0);
+                pad_button(UI_PAD_SW + k, w, h, p->sw[k] ? darker(GREEN, 80) : 0x505050, p->sw[k] ? "ON" : "OFF", 26,
+                           p->pressed == UI_PAD_SW + k);
+            }
+            pad_button(UI_PAD_TV_SETTINGS, w, h, darker(PURPLE, 80), "Show settings on TV instead", 34,
+                       p->pressed == UI_PAD_TV_SETTINGS);
+        } else {
+            pad_button(UI_PAD_SHOW_GAME, w, h, darker(BLUE, 85), "Show the game here", 24, p->pressed == UI_PAD_SHOW_GAME);
+            if (room) {
+                // The room: where to join and its code (or, while the game hides it, a button that shows it) on the
+                // left, a QR code that opens jackbox.tv on the right.
+                rrect_a(14, PAD_TOP, w - 28, panel_h, 18, 0x000000, 175);
+                int show_qr = p->qr && p->qr_size > 0;
+                int cx = 40 + 220, quiet = 2, mods = p->qr_size + quiet * 2;
+                ftext_over_c(cx, PAD_TOP + 14, "Join at jackbox.tv", 30, WHITE, 0x000000, 0);
+                if (p->room_hidden) {
+                    pad_button(UI_PAD_ROOM, w, h, 0x404040, "Tap to show", 30, p->pressed == UI_PAD_ROOM);
+                    ftext_over_c(cx, PAD_TOP + 176, "(the room code is hidden)", 22, WHITE, 0x000000, 0);
                 } else {
-                    ftext_over_c(cx, PAD_TOP + 8, "Join at", 22, WHITE, 0x000000, 0);
-                    ftext_over_c(cx, PAD_TOP + 36, "jackbox.tv", 22, WHITE, 0x000000, 0);
+                    int px = 96;
+                    use_font(UI_PAD_FONT_BIG);
+                    while (px > 30 && pad_text_w(p->room, px) > 420) px -= 4;
+                    ftext_over_c(cx, PAD_TOP + 58 + (96 - px) / 2, p->room, px, YELLOW, 0x000000, 4);
+                    use_font(UI_PAD_FONT_TEXT);
+                    ftext_over_c(cx, PAD_TOP + 180, "Room code", 26, WHITE, 0x000000, 0);
                 }
-                int px = 76;
-                use_font(UI_PAD_FONT_BIG);
-                while (px > 30 && pad_text_w(p->room, px) > col_w - 8) px -= 4;
-                ftext_over_c(cx, PAD_TOP + 70 + (76 - px) / 2, p->room, px, YELLOW, 0x000000, 3);
-                use_font(UI_PAD_FONT_TEXT);
-                ftext_over_c(cx, PAD_TOP + 176, "Room code", 24, WHITE, 0x000000, 0);
+                if (show_qr) {
+                    int qs = (panel_h - 24) / mods;
+                    if (qs < 1) qs = 1;
+                    int qside = qs * mods, qx = w - 40 - qside, qy = PAD_TOP + (panel_h - qside) / 2;
+                    rect(qx, qy, qside, qside, 0xffffff, 255);
+                    for (int y = 0; y < p->qr_size; y++)
+                        for (int x = 0; x < p->qr_size; x++)
+                            if (p->qr[y * p->qr_size + x]) rect(qx + (x + quiet) * qs, qy + (y + quiet) * qs, qs, qs, 0x000000, 255);
+                }
             }
-            if (show_qr) {
-                rect(qx, qy, qside, qside, 0xffffff, 255);
-                for (int y = 0; y < p->qr_size; y++)
-                    for (int x = 0; x < p->qr_size; x++)
-                        if (p->qr[y * p->qr_size + x]) rect(qx + (x + quiet) * qs, qy + (y + quiet) * qs, qs, qs, 0x000000, 255);
-            }
+            pad_button(UI_PAD_SETTINGS, w, h, darker(PURPLE, 80), "Settings", 34, p->pressed == UI_PAD_SETTINGS);
+            pad_button(UI_PAD_CONTROLLER, w, h, darker(ORANGE, 85), "Use GamePad as controller", 34,
+                       p->pressed == UI_PAD_CONTROLLER);
         }
-        for (int k = 0; k < UI_PAD_SWITCHES && !room; k++) {
-            if (p->sw[k] < 0) continue;
-            int y = PAD_SW_Y(k);
-            ftext_over(500, y, p->sw_label[k], 26, WHITE, 0x000000, 0);
-            pad_button(UI_PAD_SW + k, w, h, p->sw[k] ? darker(GREEN, 80) : 0x505050, p->sw[k] ? "ON" : "OFF", 26,
-                       p->pressed == UI_PAD_SW + k);
-        }
-        pad_button(UI_PAD_CONTROLLER, w, h, darker(ORANGE, 85), "Use GamePad as controller", 34,
-                   p->pressed == UI_PAD_CONTROLLER);
         if (p->toast) {
             int tw = pad_text_w(p->toast, 30) + 60, th = 84;
             rrect_a((w - tw) / 2, (h - th) / 2, tw, th, 20, WHITE, 255);

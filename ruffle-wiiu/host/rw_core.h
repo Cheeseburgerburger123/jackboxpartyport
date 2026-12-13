@@ -128,8 +128,9 @@ int rw_core_setting(const char* name, const char* value, char* out, uint32_t cap
 // Which game of a pack (a folder under games/) last had a .swf opened, into out; returns a number that changes
 // each time that changes (0: none yet).
 uint32_t rw_core_game_hint(char* out, uint32_t cap);
-// The last video the game opened with "lobby" in its name (a host path, "" if none).
-void rw_core_video_hint(char* out, uint32_t cap);
+// The last video the game opened with "lobby" in its name (a host path, "" if none); returns a number that
+// changes each time one is opened.
+uint32_t rw_core_video_hint(char* out, uint32_t cap);
 // The code of the Jackbox room this console hosts (0 length: none).
 int rw_core_room_code(char* out, uint32_t cap);
 // Interleaved stereo s16.

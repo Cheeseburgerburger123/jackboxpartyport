@@ -109,6 +109,7 @@ int ui_scroll_at(int n, int x, int y, int first);
 #define UI_PAD_SWITCHES 5
 typedef struct {
     int mirror;                 // the GamePad shows the game: only the small button that brings this screen back
+    int settings;               // the settings page is open (else the main page: the room, Settings, controller)
     const uint8_t* logo;        // RGBA8 (straight alpha), or NULL: the title in letters
     int logo_w, logo_h;
     const char* title;
@@ -118,8 +119,8 @@ typedef struct {
     int sw[UI_PAD_SWITCHES];    // 0 / 1, or -1
     int pressed;                // the control under the finger (UI_PAD_*), or -1
     const char* toast;          // a message box over the rest, or NULL
-    // Once the game has made its room: its code (instead of the switches, which the room has taken by then),
-    // hidden behind a tap while the game's own "Hide room code" is on, and a QR code (size x size, 1 = dark).
+    // Once the game has made its room (on the main page): its code, hidden behind a tap while the game's own
+    // "Hide room code" is on, and a QR code (size x size, 1 = dark).
     const char* room;
     int room_hidden;
     const uint8_t* qr;
@@ -139,5 +140,8 @@ void ui_set_pad_font_kind(int kind, const unsigned char* ttf);
 #define UI_PAD_SHOW_GAME 301
 #define UI_PAD_MENU 302
 #define UI_PAD_ROOM 303 // (the hidden room code: tap to show it)
+#define UI_PAD_SETTINGS 304
+#define UI_PAD_TV_SETTINGS 305
+#define UI_PAD_BACK 306
 void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p);
 int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y); // the control at (x, y), or -1

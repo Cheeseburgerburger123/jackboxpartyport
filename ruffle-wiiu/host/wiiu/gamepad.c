@@ -97,6 +97,11 @@ static int g_vol[UI_PAD_VOLS], g_sw[UI_PAD_SWITCHES];
 static OSTime g_polled;
 static int g_polls;
 
+static int g_settings;      // the settings page is open (else the main page)
+static int g_only_master;   // the game applies only the main volume (Drawful 2: its others are never used)
+static uint32_t g_key_up;   // a key tapped for the game, let go at g_key_at + 120 ms (0: none)
+static OSTime g_key_at;
+
 static int g_touching, g_touch_ours, g_press_start = -1, g_pressed = -1;
 static const char* g_toast;
 static OSTime g_toast_at;
@@ -108,6 +113,9 @@ static uint8_t* g_logo;
 static int g_logo_w, g_logo_h;
 static char g_video[400];     // the background video playing (a host path)
 static int g_video_from_config;
+static char g_menu_video[400]; // the background outside a game's lobby (the picker), or ""
+static uint32_t g_video_serial_base; // the game's lobby videos are those opened since it started
+static int g_lobby;           // this game has opened its lobby video (so its own videos are worth showing)
 static unsigned char* g_font[UI_PAD_FONTS]; // the game's font files (by UI_PAD_FONT_*), or NULL
 static char g_room[16];        // the room's code, "" before there is one
 static OSTime g_room_polled;
@@ -590,7 +598,8 @@ static void video_step(float logic_ms) {
 
 static void choose_background(void) {
     Flv* v = &g_v;
-    uint32_t serial = 0, game = gfx_h264_game_tex(1500, &serial);
+    // (the game's own video only in its lobby and after: on the pack's menu it's the TV's tutorial video)
+    uint32_t serial = 0, game = g_lobby ? gfx_h264_game_tex(1500, &serial) : 0;
     if (v->dec && v->has_picture) gfx_gx2_drc_bg(v->tex, v->tex_serial);
     else if (game) gfx_gx2_drc_bg(game, serial);
     else if (v->tex && v->has_picture) gfx_gx2_drc_bg(v->tex, v->tex_serial);
@@ -616,6 +625,8 @@ static void poll_settings(void) {
     int any = 0;
     for (int k = 0; k < UI_PAD_VOLS; k++) any |= (g_vol[k] = read_setting(VOL_NAME[k], 1)) >= 0;
     for (int k = 0; k < UI_PAD_SWITCHES; k++) any |= (g_sw[k] = read_setting(SW_NAME[k], 0)) >= 0;
+    if (g_only_master)
+        for (int k = 1; k < UI_PAD_VOLS; k++) g_vol[k] = -1;
     g_polled = OSGetSystemTime();
     g_polls++;
     if (any && !g_jackbox) {
@@ -626,6 +637,14 @@ static void poll_settings(void) {
             gfx_gx2_drc_own(1);
         }
     }
+}
+
+// A key pressed for the game now and let go a moment later (gamepad_frame).
+static void tap_key(uint32_t code) {
+    if (g_key_up) rw_core_key(0, g_key_up);
+    rw_core_key(1, code);
+    g_key_up = code;
+    g_key_at = OSGetSystemTime();
 }
 
 static void press(int id) {
@@ -648,6 +667,14 @@ static void press(int id) {
         g_sw[k] = read_setting(SW_NAME[k], 0);
     } else if (id == UI_PAD_ROOM) {
         g_room_shown = OSGetSystemTime();
+        tap_key(' '); // (the game shows its code on the TV for a while too)
+    } else if (id == UI_PAD_SETTINGS) {
+        g_settings = 1;
+    } else if (id == UI_PAD_BACK) {
+        g_settings = 0;
+    } else if (id == UI_PAD_TV_SETTINGS) {
+        g_settings = 0;
+        tap_key(RW_KEY_TAB); // (the game's own settings menu)
     } else if (id == UI_PAD_CONTROLLER) {
         g_toast = "Coming in a later build!";
         g_toast_at = OSGetSystemTime();
@@ -667,6 +694,7 @@ static void press(int id) {
 static void fill_view(UiPad* p) {
     memset(p, 0, sizeof(*p));
     p->mirror = g_mirror;
+    p->settings = g_settings;
     p->logo = g_logo;
     p->logo_w = g_logo_w;
     p->logo_h = g_logo_h;
@@ -697,6 +725,7 @@ static void redraw(const UiPad* p) {
     uint32_t key = 2166136261u;
 #define MIX(x) key = (key ^ (uint32_t)(x)) * 16777619u
     MIX(p->mirror);
+    MIX(p->settings);
     MIX((uintptr_t)p->logo);
     MIX(p->pressed);
     MIX((uintptr_t)p->toast);
@@ -753,7 +782,32 @@ void gamepad_start(const char* swf_path, const char* title) {
     snprintf(g_folder, sizeof(g_folder), SD "%s", swf_path);
     char* slash = strrchr(g_folder, '/');
     if (slash) *slash = 0;
-    snprintf(g_pack_title, sizeof(g_pack_title), "%s", title ? title : "");
+    // (the Party Starter's loader is called TJSPLoader)
+    snprintf(g_pack_title, sizeof(g_pack_title), "%s",
+             title && !strcasecmp(title, "TJSPLoader") ? "The Jackbox Party Starter" : title ? title : "");
+    {
+        char low[300];
+        size_t i = 0;
+        for (; swf_path[i] && i + 1 < sizeof(low); i++) low[i] = (char)tolower((unsigned char)swf_path[i]);
+        low[i] = 0;
+        g_only_master = strstr(low, "drawful2") != NULL;
+    }
+    g_settings = 0;
+    g_key_up = 0;
+    g_lobby = 0;
+    char unused[8];
+    g_video_serial_base = rw_core_video_hint(unused, sizeof(unused));
+    // The background outside a game's lobby: gamepad/menu_video.flv, else the loader's intro (the Jackbox Games one).
+    static const char* const MENU_VIDEOS[] = { "gamepad/menu_video.flv", "videos/developerintro.flv", NULL };
+    g_menu_video[0] = 0;
+    for (int i = 0; MENU_VIDEOS[i]; i++) {
+        char full[720];
+        snprintf(full, sizeof(full), "%s/%s", g_folder, MENU_VIDEOS[i]);
+        if (exists(full)) {
+            snprintf(g_menu_video, sizeof(g_menu_video), "%s", full);
+            break;
+        }
+    }
     snprintf(g_title, sizeof(g_title), "%s", g_pack_title);
     g_hint_serial = 0xffffffffu; // (the menu's art is looked for once the game turns out to be a Jackbox one)
     g_game[0] = 0;
@@ -777,6 +831,8 @@ void gamepad_stop(void) {
     free_fonts(g_font);
     g_video[0] = 0;
     g_video_from_config = 0;
+    g_menu_video[0] = 0;
+    g_key_up = 0; // (the game is gone: nothing to let go of)
     g_room[0] = 0;
     g_room_polled = g_room_shown = 0;
     g_qr_size = 0;
@@ -807,13 +863,15 @@ static void set_video(const char* path) {
 static void video_from_game(void) {
     if (g_video_from_config) return;
     char path[400];
-    rw_core_video_hint(path, sizeof(path));
-    if (!path[0] || !strcmp(path, g_video)) return;
+    uint32_t serial = rw_core_video_hint(path, sizeof(path));
+    if (serial == g_video_serial_base || !path[0]) return; // (none opened since this game started)
+    if (!strcmp(path, g_video)) return;
     if (g_game[0]) {
         char part[80];
         snprintf(part, sizeof(part), "/games/%s/", g_game);
         if (!strstr(path, part)) return;
     }
+    g_lobby = 1;
     set_video(path);
 }
 
@@ -847,6 +905,12 @@ static void art_frame(void) {
         snprintf(g_game, sizeof(g_game), "%s", game);
         if (game[0]) pretty_name(game, g_title, sizeof(g_title));
         else snprintf(g_title, sizeof(g_title), "%s", g_pack_title);
+        // A new game (or one picked on the pack's menu): the menu's background until it opens its lobby video.
+        char unused[8];
+        g_video_serial_base = rw_core_video_hint(unused, sizeof(unused));
+        g_lobby = 0;
+        g_video_from_config = 0;
+        set_video(g_menu_video);
         ask_art();
     }
     if (g_job_state == 2) {
@@ -889,6 +953,10 @@ int gamepad_frame(const VPADStatus* vs, float logic_ms) {
         choose_background();
     }
     if (g_toast && ms_since(g_toast_at) > 2500) g_toast = NULL;
+    if (g_key_up && ms_since(g_key_at) >= 120) {
+        rw_core_key(0, g_key_up);
+        g_key_up = 0;
+    }
 
     UiPad view;
     fill_view(&view);

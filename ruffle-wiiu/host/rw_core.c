@@ -7,6 +7,7 @@
 #include "flashplayer.h"
 #include "wasm-rt-impl.h"
 #include "wasm-rt-exceptions.h"
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +37,8 @@ static char g_game_hint[64];
 static uint32_t g_game_hint_serial;
 static void note_game_hint(const char* path);
 static char g_video_hint[400];
+static uint32_t g_video_hint_serial;
+static char g_video_logged[400]; // (the last video the game opened, as logged)
 
 void rw_core_set_content(const char* dir) {
     snprintf(g_content, sizeof(g_content), "%s", dir);
@@ -1074,6 +1077,7 @@ int rw_core_reset(void) {
     }
     reset_fds();
     g_video_hint[0] = 0;
+    g_video_logged[0] = 0;
     if (g_game_hint[0]) { // (a new game starts with no game of a pack picked)
         g_game_hint[0] = 0;
         g_game_hint_serial++;
@@ -1186,8 +1190,9 @@ int rw_core_setting(const char* name, const char* value, char* out, uint32_t cap
 }
 
 
-void rw_core_video_hint(char* out, uint32_t cap) {
+uint32_t rw_core_video_hint(char* out, uint32_t cap) {
     snprintf(out, cap, "%s", g_video_hint);
+    return g_video_hint_serial;
 }
 
 int rw_core_room_code(char* out, uint32_t cap) {
@@ -1213,9 +1218,16 @@ static void note_game_hint(const char* path) {
     if (n > 4 && !strcasecmp(path + n - 4, ".flv")) {
         const char* base = strrchr(path, '/');
         base = base ? base + 1 : path;
+        if (strcmp(path, g_video_logged)) { // (which videos a game plays: once per change, not on each loop)
+            snprintf(g_video_logged, sizeof(g_video_logged), "%s", path);
+            char m[460];
+            snprintf(m, sizeof(m), "video: opened %s", path);
+            plat_log(2, m);
+        }
         for (const char* q = base; *q; q++)
             if (!strncasecmp(q, "lobby", 5)) {
                 snprintf(g_video_hint, sizeof(g_video_hint), "%s", path);
+                g_video_hint_serial++;
                 break;
             }
         return;
@@ -1229,6 +1241,7 @@ static void note_game_hint(const char* path) {
     char name[sizeof(g_game_hint)];
     memcpy(name, g, (size_t)(end - g));
     name[end - g] = 0;
+    for (char* c = name; *c; c++) *c = (char)tolower((unsigned char)*c); // (the game opens Quiplash3/ and quiplash3/)
     if (!strcmp(name, g_game_hint)) return;
     memcpy(g_game_hint, name, sizeof(name));
     g_game_hint_serial++;
