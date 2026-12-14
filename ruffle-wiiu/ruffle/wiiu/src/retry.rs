@@ -17,7 +17,10 @@ const SHAPE_KEEP_MAX: usize = 16 << 20;
 /// top, GPU memory up from the bottom), so pictures kept here at full size only moved the space from one side to
 /// the other: run #48 moved 838 pictures (98 MB) out, the game's memory grew by as much, and the credits' video
 /// still found no GPU memory. Packed, the same pictures take a third or less.
-const PICTURE_KEEP_MAX: usize = 64 << 20;
+/// 24 MB, the oldest let go first: build #60's log showed the kept pictures were most of what the game's memory grew
+/// by (73 MB of 100 MB over a Quiplash 3 game, 528 pictures), and only 5 of them were ever drawn again. The game's
+/// memory never shrinks, so every MB kept here was an MB GPU memory couldn't have.
+const PICTURE_KEEP_MAX: usize = 24 << 20;
 /// Pictures are moved out of GPU memory (see evict_step) only while the game's memory stays below this, so it keeps
 /// room of its own below the host's 752 MB.
 const EVICT_MEMORY_LIMIT: usize = 680 << 20;
@@ -51,7 +54,8 @@ static PICTURES_LOST: AtomicU32 = AtomicU32::new(0);
 static PICTURES_MOVED_OUT: AtomicU32 = AtomicU32::new(0);
 
 /// Pictures waiting, by host texture id: their pixels (RGBA, rows w * 4 apart) packed, width and height.
-static PICTURES: Mutex<Option<HashMap<u32, (Vec<u8>, u32, u32)>>> = Mutex::new(None);
+/// The last is the frame it was last wanted (kept, or drawn while it couldn't be uploaded): the oldest go first.
+static PICTURES: Mutex<Option<HashMap<u32, (Vec<u8>, u32, u32, u32)>>> = Mutex::new(None);
 /// Room to read a picture out of the GPU, or unpack one, kept between uses (so the game's memory doesn't keep
 /// growing for buffers that are only needed for a moment).
 static SCRATCH: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -73,7 +77,7 @@ pub fn next_frame() {
                 2,
                 &format!(
                     "  waiting for GPU memory: {sw} shape parts ({} KB kept), {pw} pictures ({} KB kept); \
-                     brought back so far {sb} shape parts, {pb} pictures; not kept (limit reached) {sl} shape parts, \
+                     brought back so far {sb} shape parts, {pb} pictures; not kept or let go (limit reached) {sl} shape parts, \
                      {pl} pictures; pictures moved out of GPU memory so far {po}",
                     SHAPE_KEPT_BYTES.load(Ordering::Relaxed) >> 10,
                     PICTURE_KEPT_BYTES.load(Ordering::Relaxed) >> 10
@@ -143,7 +147,6 @@ fn evict_step() {
         let (w, h) = (size >> 16, size & 0xffff);
         let bytes = (w * h * 4) as usize;
         if bytes == 0
-            || PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + bytes / 2 > PICTURE_KEEP_MAX
             || game_memory_bytes() + bytes > EVICT_MEMORY_LIMIT
             || room_mb() < KEEP_ROOM_MB
         {
@@ -161,18 +164,7 @@ fn evict_step() {
             }
             pack(&scratch, w, h)
         };
-        let kept = packed.len();
-        let mut map = PICTURES.lock().unwrap();
-        let old = map.get_or_insert_with(HashMap::new).insert(id, (packed, w, h));
-        PICTURE_KEPT_BYTES.fetch_add(kept, Ordering::Relaxed);
-        match old {
-            Some(old) => {
-                PICTURE_KEPT_BYTES.fetch_sub(old.0.len(), Ordering::Relaxed);
-            }
-            None => {
-                PICTURES_WAITING.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        keep(id, packed, w, h);
         PICTURES_MOVED_OUT.fetch_add(1, Ordering::Relaxed);
         moved += bytes;
     }
@@ -258,26 +250,39 @@ pub fn picture_uploaded(id: u32, rgba: &[u8], w: u32, h: u32) {
         return;
     }
     let bytes = (w * h * 4) as usize;
-    if rgba.len() < bytes
-        || PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + bytes / 2 > PICTURE_KEEP_MAX
-        || room_mb() < KEEP_ROOM_MB
-    {
+    if rgba.len() < bytes || room_mb() < KEEP_ROOM_MB {
         PICTURES_LOST.fetch_add(1, Ordering::Relaxed);
         return;
     }
     let packed = pack(&rgba[..bytes], w, h);
+    keep(id, packed, w, h);
+}
+
+/// Keeps a picture's packed pixels, letting go of the ones wanted longest ago while over PICTURE_KEEP_MAX.
+fn keep(id: u32, mut packed: Vec<u8>, w: u32, h: u32) {
+    packed.shrink_to_fit(); // (packing reserves room as it goes: up to twice what it needs)
     let kept = packed.len();
-    let mut map = PICTURES.lock().unwrap();
-    let old = map.get_or_insert_with(HashMap::new).insert(id, (packed, w, h));
-    PICTURE_KEPT_BYTES.fetch_add(kept, Ordering::Relaxed);
-    match old {
-        Some(old) => {
+    let mut guard = PICTURES.lock().unwrap();
+    let map = guard.get_or_insert_with(HashMap::new);
+    if let Some(old) = map.remove(&id) {
+        PICTURE_KEPT_BYTES.fetch_sub(old.0.len(), Ordering::Relaxed);
+        PICTURES_WAITING.fetch_sub(1, Ordering::Relaxed);
+    }
+    while PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + kept > PICTURE_KEEP_MAX {
+        let Some(oldest) = map.iter().min_by_key(|(_, v)| v.3).map(|(k, _)| *k) else { break };
+        if let Some(old) = map.remove(&oldest) {
             PICTURE_KEPT_BYTES.fetch_sub(old.0.len(), Ordering::Relaxed);
-        }
-        None => {
-            PICTURES_WAITING.fetch_add(1, Ordering::Relaxed);
+            PICTURES_WAITING.fetch_sub(1, Ordering::Relaxed);
+            PICTURES_LOST.fetch_add(1, Ordering::Relaxed);
         }
     }
+    if kept > PICTURE_KEEP_MAX {
+        PICTURES_LOST.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    map.insert(id, (packed, w, h, FRAME.load(Ordering::Relaxed)));
+    PICTURE_KEPT_BYTES.fetch_add(kept, Ordering::Relaxed);
+    PICTURES_WAITING.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The picture was freed, or the game changed it (the kept pixels are out of date): stop waiting for it.
@@ -299,7 +304,8 @@ pub fn picture_drawn(id: u32) {
     }
     let mut guard = PICTURES.lock().unwrap();
     let Some(map) = guard.as_mut() else { return };
-    let Some((packed, w, h)) = map.get(&id) else { return };
+    let Some((packed, w, h, wanted)) = map.get_mut(&id) else { return };
+    *wanted = FRAME.load(Ordering::Relaxed); // (the game still draws it: let go of others first)
     if !may_try(&PICTURE_TRIES, &PICTURE_FAILED, PICTURE_TRIES_PER_FRAME) {
         return;
     }
@@ -328,8 +334,9 @@ pub fn read_kept(id: u32, x: u32, y: u32, w: u32, h: u32, out: &mut [u8]) -> boo
     if PICTURES_WAITING.load(Ordering::Relaxed) == 0 {
         return false;
     }
-    let guard = PICTURES.lock().unwrap();
-    let Some((packed, pw, ph)) = guard.as_ref().and_then(|m| m.get(&id)) else { return false };
+    let mut guard = PICTURES.lock().unwrap();
+    let Some((packed, pw, ph, wanted)) = guard.as_mut().and_then(|m| m.get_mut(&id)) else { return false };
+    *wanted = FRAME.load(Ordering::Relaxed);
     if x + w > *pw || y + h > *ph || out.len() < (w * h * 4) as usize {
         return false;
     }
