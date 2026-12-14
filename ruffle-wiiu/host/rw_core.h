@@ -44,8 +44,6 @@ uint32_t gfx_tex_blank(uint32_t id); // pixels lost for want of GPU memory: uplo
 // Moving pictures out of GPU memory while it's short (the game side keeps their pixels; see gfx_tex_evict_pick).
 void gfx_tex_set_evictable(uint32_t id);
 uint32_t gfx_tex_evict_pick(void);
-// MB left between the game's memory and GPU memory in the block they share (0xffffffff: they don't share one).
-uint32_t gfx_mem_room_mb(void);
 uint32_t gfx_tex_size(uint32_t id);
 const uint8_t* gfx_tex_evict_begin(uint32_t id, uint32_t* w, uint32_t* h, uint32_t* pitch);
 void gfx_tex_evict_end(uint32_t id);

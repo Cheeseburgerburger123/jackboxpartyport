@@ -20,8 +20,6 @@ unsafe extern "C" {
     /// A picture to move out of GPU memory now (0: none, or memory isn't short): one made from the game's pixels
     /// that hasn't been drawn for a while.
     pub fn host_tex_evict_pick() -> u32;
-    /// MB left between the game's memory and GPU memory in the block they share (u32::MAX: they don't share one).
-    pub fn host_mem_room() -> u32;
     /// Width << 16 | height of texture `id` (0 if there's none).
     pub fn host_tex_size(id: u32) -> u32;
     /// Copies texture `id`'s pixels into `out` (w * h * 4, premultiplied RGBA8) and frees its GPU memory; it's blank

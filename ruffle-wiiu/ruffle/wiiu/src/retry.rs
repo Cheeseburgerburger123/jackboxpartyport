@@ -21,12 +21,6 @@ const PICTURE_KEEP_MAX: usize = 64 << 20;
 /// Pictures are moved out of GPU memory (see evict_step) only while the game's memory stays below this, so it keeps
 /// room of its own below the host's 752 MB.
 const EVICT_MEMORY_LIMIT: usize = 680 << 20;
-/// The game's memory and GPU memory share one block, and where they meet moves: GPU memory can stay high up for
-/// minutes. Quiplash 3 crashed at 622 MB of game memory (below EVICT_MEMORY_LIMIT) on "Play again with the same
-/// players", with 52 MB of kept pictures in it. So below this much room nothing new is kept (or moved out)...
-const KEEP_ROOM_MB: u32 = 96;
-/// ...and below this the kept pictures are let go, giving their space back to the game (they stay blank).
-const DROP_ROOM_MB: u32 = 24;
 /// Most moved out in a frame, unpacked (copying and packing cost time; at least one picture is moved).
 const EVICT_BYTES_PER_FRAME: usize = 1 << 20;
 /// Tries a frame: each failed one costs little (the host gives up at once after its first failure in a frame).
@@ -79,36 +73,7 @@ pub fn next_frame() {
             );
         }
     }
-    if frame % 30 == 0 {
-        drop_if_short();
-    }
     evict_step();
-}
-
-fn room_mb() -> u32 {
-    unsafe { host::host_mem_room() }
-}
-
-/// The game's memory is about to run into GPU memory: the kept pictures go (their space is reused by the game).
-fn drop_if_short() {
-    if PICTURES_WAITING.load(Ordering::Relaxed) == 0 || room_mb() >= DROP_ROOM_MB {
-        return;
-    }
-    let dropped = PICTURES.lock().unwrap().take();
-    let (n, bytes) = dropped.as_ref().map_or((0, 0), |m| (m.len(), m.values().map(|v| v.0.len()).sum::<usize>()));
-    drop(dropped);
-    PICTURE_KEPT_BYTES.store(0, Ordering::Relaxed);
-    PICTURES_WAITING.store(0, Ordering::Relaxed);
-    PICTURES_LOST.fetch_add(n as u32, Ordering::Relaxed);
-    *SCRATCH.lock().unwrap() = Vec::new();
-    host::log(
-        1,
-        &format!(
-            "game memory nearly out of room ({} MB left): let go of {n} pictures kept for later ({} KB); they stay blank",
-            room_mb(),
-            bytes >> 10
-        ),
-    );
 }
 
 /// The game's memory (wasm linear memory) in bytes.
@@ -139,7 +104,6 @@ fn evict_step() {
         if bytes == 0
             || PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + bytes / 2 > PICTURE_KEEP_MAX
             || game_memory_bytes() + bytes > EVICT_MEMORY_LIMIT
-            || room_mb() < KEEP_ROOM_MB
         {
             return;
         }
@@ -192,7 +156,7 @@ impl MeshSlot {
         let slot = MeshSlot { id: AtomicU32::new(id), kept: Mutex::new(None) };
         if id == 0 && !indices.is_empty() {
             let bytes = (words.len() + indices.len()) * 4;
-            if SHAPE_KEPT_BYTES.load(Ordering::Relaxed) + bytes <= SHAPE_KEEP_MAX && room_mb() >= KEEP_ROOM_MB {
+            if SHAPE_KEPT_BYTES.load(Ordering::Relaxed) + bytes <= SHAPE_KEEP_MAX {
                 SHAPE_KEPT_BYTES.fetch_add(bytes, Ordering::Relaxed);
                 SHAPES_WAITING.fetch_add(1, Ordering::Relaxed);
                 *slot.kept.lock().unwrap() = Some(Box::new((words.to_vec(), indices.to_vec())));
@@ -251,10 +215,7 @@ pub fn picture_uploaded(id: u32, rgba: &[u8], w: u32, h: u32) {
         return;
     }
     let bytes = (w * h * 4) as usize;
-    if rgba.len() < bytes
-        || PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + bytes / 2 > PICTURE_KEEP_MAX
-        || room_mb() < KEEP_ROOM_MB
-    {
+    if rgba.len() < bytes || PICTURE_KEPT_BYTES.load(Ordering::Relaxed) + bytes / 2 > PICTURE_KEEP_MAX {
         PICTURES_LOST.fetch_add(1, Ordering::Relaxed);
         return;
     }
