@@ -916,7 +916,9 @@ static int target_ok(Tex* t) {
 // no memory when it was made).
 #define EVICT_ABOVE (160u << 20)  // GPU memory in use from which pictures are moved out
 #define EVICT_IDLE_FRAMES 600     // not drawn or changed for this many frames (10 s at 60 fps)
-#define EVICT_KEEP_ROOM ((uintptr_t)96 << 20) // none moved out with less than this left for the game's memory
+// None moved out with less than this left for the game's memory. Below POOL_WASM_ROOM: GPU memory itself always stops
+// 64 MB short, so only the game's own growth gets nearer (96 MB here stopped all moving out, and animations went black).
+#define EVICT_KEEP_ROOM ((uintptr_t)32 << 20)
 static uint32_t g_evict_cursor;
 
 void gfx_tex_set_evictable(uint32_t id) {
