@@ -106,6 +106,11 @@ static uint32_t g_picker_serial = 0xffffffffu;
 static char g_picker[64];   // the game the pack's picker shows, or ""
 static uint32_t g_key_up;   // a key tapped for the game, let go at g_key_at + 120 ms (0: none)
 static OSTime g_key_at;
+// Things done for the game one after another (a key, then a setting that depends on what the key did): a key is
+// held 120 ms and the next waits 100 ms more, so the game has seen each before the next.
+typedef struct { uint32_t key; int sw; const char* val; } PadAction; // key, or switch sw set to val
+static PadAction g_actions[6];
+static int g_actions_n;
 
 static int g_touching, g_touch_ours, g_press_start = -1, g_pressed = -1;
 static const char* g_toast;
@@ -641,7 +646,14 @@ static int read_setting(const char* name, int volume) {
 static void poll_settings(void) {
     int any = 0;
     for (int k = 0; k < UI_PAD_VOLS; k++) any |= (g_vol[k] = read_setting(VOL_NAME[k], 1)) >= 0;
-    for (int k = 0; k < UI_PAD_SWITCHES; k++) any |= (g_sw[k] = read_setting(SW_NAME[k], 0)) >= 0;
+    int hide_was = g_sw[2], hide_queued = 0;
+    for (int i = 0; i < g_actions_n; i++) hide_queued |= g_actions[i].sw == 2;
+    for (int k = 0; k < UI_PAD_SWITCHES; k++) {
+        if (k == 2 && hide_queued) continue; // (ours, still to be set)
+        any |= (g_sw[k] = read_setting(SW_NAME[k], 0)) >= 0;
+    }
+    // Hide room code changed in the game's own menu (opened with the code back as the game shows it): start over.
+    if (hide_was >= 0 && g_sw[2] >= 0 && g_sw[2] != hide_was) g_room_tv = g_room_keep = 0;
     if (g_only_master)
         for (int k = 1; k < UI_PAD_VOLS; k++) g_vol[k] = -1;
     g_polled = OSGetSystemTime();
@@ -656,12 +668,56 @@ static void poll_settings(void) {
     }
 }
 
-// A key pressed for the game now and let go a moment later (gamepad_frame).
+static void queue_action(uint32_t key, int sw, const char* val) {
+    if (g_actions_n >= (int)(sizeof(g_actions) / sizeof(g_actions[0]))) return;
+    g_actions[g_actions_n].key = key;
+    g_actions[g_actions_n].sw = sw;
+    g_actions[g_actions_n].val = val;
+    g_actions_n++;
+}
+
+// A key pressed for the game (after those before it) and let go a moment later.
 static void tap_key(uint32_t code) {
-    if (g_key_up) rw_core_key(0, g_key_up);
-    rw_core_key(1, code);
-    g_key_up = code;
-    g_key_at = OSGetSystemTime();
+    queue_action(code, -1, NULL);
+}
+
+static int in_lobby(void) {
+    return g_room[0] && (!g_phase[0] || !strcmp(g_phase, "lobby"));
+}
+
+// The room code shown on the TV with Space (a tap on the GamePad) goes back to how the game shows it, so the TV and
+// the GamePad agree before anything else changes it.
+static void unreveal(void) {
+    if (g_room_tv && in_lobby()) tap_key(' ');
+    g_room_tv = g_room_keep = 0;
+}
+
+static void set_switch(int k, const char* val) {
+    char out[64];
+    if (rw_core_setting(SW_NAME[k], val, out, sizeof(out)) >= 0) logf_pad(2, "GamePad: %s set to %s", SW_NAME[k], out);
+    g_sw[k] = read_setting(SW_NAME[k], 0);
+}
+
+static void actions_frame(void) {
+    static OSTime done_at;
+    if (g_key_up) {
+        if (ms_since(g_key_at) < 120) return;
+        rw_core_key(0, g_key_up);
+        g_key_up = 0;
+        done_at = OSGetSystemTime();
+        return;
+    }
+    if (!g_actions_n || (done_at && ms_since(done_at) < 100)) return;
+    PadAction a = g_actions[0];
+    memmove(g_actions, g_actions + 1, (size_t)(--g_actions_n) * sizeof(PadAction));
+    if (a.key) {
+        rw_core_key(1, a.key);
+        g_key_up = a.key;
+        g_key_at = OSGetSystemTime();
+    } else if (a.sw >= 0) {
+        set_switch(a.sw, a.val);
+        done_at = OSGetSystemTime();
+    }
 }
 
 static void press(int id) {
@@ -678,14 +734,17 @@ static void press(int id) {
     } else if (id >= UI_PAD_SW && id < UI_PAD_SW + UI_PAD_SWITCHES) {
         int k = id - UI_PAD_SW;
         if (g_sw[k] < 0) return;
-        char out[64];
-        if (rw_core_setting(SW_NAME[k], g_sw[k] ? "false" : "true", out, sizeof(out)) >= 0)
-            logf_pad(2, "GamePad: %s set to %s", SW_NAME[k], out);
-        g_sw[k] = read_setting(SW_NAME[k], 0);
+        if (k == 2) { // Hide room code: the code shown with a tap is hidden first (then the game decides)
+            unreveal();
+            queue_action(0, k, g_sw[k] ? "false" : "true");
+            g_sw[k] = !g_sw[k]; // (as it will be: a poll before then must not take it for a change on the TV)
+        } else {
+            set_switch(k, g_sw[k] ? "false" : "true");
+        }
     } else if (id == UI_PAD_ROOM) {
         g_room_shown = OSGetSystemTime();
         g_room_keep = 0;
-        if (!g_room_tv) tap_key(' '); // (the game shows its code on the TV too, until Space again)
+        if (!g_room_tv && in_lobby()) tap_key(' '); // (the game shows its code on the TV too, until Space again)
         g_room_tv = 1;
     } else if (id == UI_PAD_KEEP) {
         g_room_keep = !g_room_keep;
@@ -696,6 +755,7 @@ static void press(int id) {
         g_settings = 0;
     } else if (id == UI_PAD_TV_SETTINGS) {
         g_settings = 0;
+        unreveal(); // (its menu may change Hide room code: start from the game's own showing)
         tap_key(RW_KEY_TAB); // (the game's own settings menu: Tab opens it in a lobby)
     } else if (id == UI_PAD_CONTROLLER) {
         g_toast = "Coming in a later build!";
@@ -821,6 +881,7 @@ void gamepad_start(const char* swf_path, const char* title) {
     }
     g_settings = 0;
     g_key_up = 0;
+    g_actions_n = 0;
     g_lobby = 0;
     char unused[8];
     g_video_serial_base = rw_core_video_hint(unused, sizeof(unused));
@@ -851,6 +912,7 @@ void gamepad_stop(void) {
     g_video_from_config = 0;
     g_menu_video[0] = 0;
     g_key_up = 0; // (the game is gone: nothing to let go of)
+    g_actions_n = 0;
     g_room[0] = 0;
     g_room_polled = g_room_shown = 0;
     g_room_tv = g_room_keep = 0;
@@ -900,7 +962,7 @@ static void video_from_game(void) {
 static void room_frame(void) {
     // A code shown with a tap hides again after 8 s (unless kept), on the TV too.
     if (g_room_tv && !g_room_keep && ms_since(g_room_shown) > 8000) {
-        if (g_room[0] && (!g_phase[0] || !strcmp(g_phase, "lobby"))) tap_key(' '); // (Space only means that there)
+        if (in_lobby()) tap_key(' '); // (Space only means that there)
         g_room_tv = 0;
     }
     if (g_room_polled && ms_since(g_room_polled) < 1000) return;
@@ -1002,10 +1064,7 @@ int gamepad_frame(const VPADStatus* vs, float logic_ms) {
         choose_background();
     }
     if (g_toast && ms_since(g_toast_at) > 2500) g_toast = NULL;
-    if (g_key_up && ms_since(g_key_at) >= 120) {
-        rw_core_key(0, g_key_up);
-        g_key_up = 0;
-    }
+    actions_frame();
 
     UiPad view;
     fill_view(&view);
