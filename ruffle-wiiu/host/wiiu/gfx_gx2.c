@@ -218,7 +218,10 @@ static uint32_t blk_take(uintptr_t p) {
 // Free ranges are kept outside the memory itself, sorted by address, and merged when freed.
 #define POOL_FROM     (64u * 1024)        // blocks this big or bigger start in the shared block
 #define POOL_ROUND    64u
-#define POOL_WASM_ROOM ((uintptr_t)64 << 20) // always left for the game's memory to grow into
+// Always left for the game's memory to grow into. 64 MB left GPU memory stuck late in Quiplash 3 while the game's memory
+// barely grew (576 -> 584 MB over 5 minutes, with 60-78 MB free inside it); 48 is a middle step ("Play again with the
+// same players" once crashed when the game's memory couldn't grow).
+#define POOL_WASM_ROOM ((uintptr_t)48 << 20)
 #define POOL_MAX_FREE 16384
 #define SMALL_HEAP_MAX (64u << 20)        // small blocks past this use the shared block too: malloc needs the heap
 typedef struct { uintptr_t start, end; } PoolRange;
@@ -917,7 +920,7 @@ static int target_ok(Tex* t) {
 #define EVICT_ABOVE (160u << 20)  // GPU memory in use from which pictures are moved out
 #define EVICT_IDLE_FRAMES 600     // not drawn or changed for this many frames (10 s at 60 fps)
 // None moved out with less than this left for the game's memory. Below POOL_WASM_ROOM: GPU memory itself always stops
-// 64 MB short, so only the game's own growth gets nearer (96 MB here stopped all moving out, and animations went black).
+// 48 MB short, so only the game's own growth gets nearer (96 MB here stopped all moving out, and animations went black).
 #define EVICT_KEEP_ROOM ((uintptr_t)32 << 20)
 static uint32_t g_evict_cursor;
 

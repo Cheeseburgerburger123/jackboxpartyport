@@ -27,7 +27,7 @@ const EVICT_MEMORY_LIMIT: usize = 680 << 20;
 /// The game's memory and GPU memory share one block, and where they meet moves: GPU memory can stay high up for
 /// minutes. Quiplash 3 crashed at 622 MB of game memory (below EVICT_MEMORY_LIMIT) on "Play again with the same
 /// players", with 52 MB of kept pictures in it. So below this much room nothing new is kept (or moved out)...
-/// (Under the host's 64 MB: GPU memory always stops that far short of the game's, so only the game's own growth gets
+/// (Under the host's 48 MB (POOL_WASM_ROOM): GPU memory always stops that far short of the game's, so only the game's own growth gets
 /// nearer. 96 here stopped all keeping and moving out, and animations went black.)
 const KEEP_ROOM_MB: u32 = 32;
 /// ...and below this the kept pictures are let go, giving their space back to the game (they stay blank).
