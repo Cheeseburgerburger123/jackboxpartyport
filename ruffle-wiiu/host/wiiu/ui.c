@@ -2039,7 +2039,7 @@ static void pad_rect(int id, int w, int h, int* r) {
     if (id == UI_PAD_MENU) { rw = 190; rh = 46; x = w - rw - 8; y = 8; }
     else if (id == UI_PAD_SHOW_GAME || id == UI_PAD_BACK) { rw = 250; rh = 52; x = w - rw - 16; y = 18; }
     else if (id == UI_PAD_SETTINGS) { rw = 250; rh = 58; x = 14; y = h - rh - 10; }
-    else if (id == UI_PAD_CONTROLLER) { rw = w - 28 - 262; rh = 58; x = 14 + 262; y = h - rh - 10; }
+    else if (id == UI_PAD_CONTROLLER || id == UI_PAD_START) { rw = w - 28 - 262; rh = 58; x = 14 + 262; y = h - rh - 10; }
     else if (id == UI_PAD_TV_SETTINGS) { rw = w - 28; rh = 58; x = 14; y = h - rh - 10; }
     else if (id == UI_PAD_KEEP) { rw = 300; rh = 44; x = 40 + 220 - rw / 2; y = PAD_TOP + 172; }
     else if (id == UI_PAD_ROOM) { rw = 260; rh = 96; x = 40 + 220 - rw / 2; y = PAD_TOP + 66; }
@@ -2068,7 +2068,7 @@ int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y) {
         if (p->room && p->room[0] && p->room_hidden) ids[n++] = UI_PAD_ROOM;
         if (p->room && p->room[0] && p->room_revealed) ids[n++] = UI_PAD_KEEP;
         ids[n++] = UI_PAD_SETTINGS;
-        ids[n++] = UI_PAD_CONTROLLER;
+        ids[n++] = p->can_start ? UI_PAD_START : UI_PAD_CONTROLLER;
         ids[n++] = UI_PAD_SHOW_GAME;
     }
     for (int i = 0; i < n; i++) {
@@ -2207,8 +2207,11 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
                 }
             }
             pad_button(UI_PAD_SETTINGS, w, h, darker(PURPLE, 80), "Settings", 34, p->pressed == UI_PAD_SETTINGS);
-            pad_button(UI_PAD_CONTROLLER, w, h, darker(ORANGE, 85), "Use GamePad as controller", 34,
-                       p->pressed == UI_PAD_CONTROLLER);
+            if (p->can_start)
+                pad_button(UI_PAD_START, w, h, darker(GREEN, 80), "Start game", 34, p->pressed == UI_PAD_START);
+            else
+                pad_button(UI_PAD_CONTROLLER, w, h, darker(ORANGE, 85), "Use GamePad as controller", 34,
+                           p->pressed == UI_PAD_CONTROLLER);
         }
         if (p->toast) {
             int tw = pad_text_w(p->toast, 30) + 60, th = 84;

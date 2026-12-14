@@ -99,6 +99,7 @@ static int g_polls;
 
 static int g_settings;      // the settings page is open (else the main page)
 static int g_only_master;   // the game applies only the main volume (Drawful 2: its others are never used)
+static int g_can_start;     // "Start Game with Controller" is on and the room is in its lobby: a Start button (A)
 static int g_room_tv;       // the hidden code was shown on the TV too (Space): Space again hides it there
 static int g_room_keep;     // "Don't auto hide": a shown code stays
 static char g_phase[40];    // what the room's phones show ("" or "lobby": the game is in its lobby)
@@ -157,6 +158,16 @@ static void free_fonts(unsigned char** f) {
 }
 
 static ArtJob g_job;
+
+// A still background picture (gamepad/<name>_bg.png or .jpg, for a game with no background video), loaded by the
+// art thread and shrunk to about the GamePad's size.
+static char g_image[400];               // the picture wanted (a host path), or ""
+static void free_image(void);
+static uint32_t g_image_tex, g_image_serial;
+static char g_img_path[400];            // the art thread's job: in
+static uint8_t* g_img_px;               // and out (RGBA8)
+static int g_img_w, g_img_h;
+static volatile int g_img_state;        // 0 idle, 1 asked, 2 done
 static volatile int g_job_state; // 0 idle, 1 asked, 2 done (main takes the result)
 static uint32_t g_job_for;       // the hint serial it was asked for
 static OSThread g_art_thread __attribute__((aligned(16)));
@@ -264,6 +275,57 @@ static int exists(const char* path) {
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
+// gamepad/<name>_bg.png (or .jpg) into out as a host path, if it's there; 0 if not.
+static int game_image(const char* name, char* out, size_t n) {
+    static const char* const ENDS[] = { "_bg.png", "_bg.jpg", NULL };
+    for (int i = 0; ENDS[i]; i++) {
+        snprintf(out, n, "%s/gamepad/%s%s", g_folder, name, ENDS[i]);
+        if (exists(out)) return 1;
+    }
+    out[0] = 0;
+    return 0;
+}
+
+// The picture at path, shrunk (by averaging) until it no more than covers 854 x 480; NULL if it can't be loaded.
+static uint8_t* load_bg_image(const char* path, int* ow, int* oh) {
+    int w = 0, h = 0, n = 0;
+    uint8_t* px = stbi_load(path, &w, &h, &n, 4);
+    if (!px) {
+        logf_pad(1, "GamePad: couldn't load the background %s (%s)", path, stbi_failure_reason());
+        return NULL;
+    }
+    float s = fmaxf((float)PW / (float)w, (float)PH / (float)h);
+    if (s >= 1.0f) {
+        *ow = w;
+        *oh = h;
+        return px;
+    }
+    int dw = (int)((float)w * s + 0.5f), dh = (int)((float)h * s + 0.5f);
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    uint8_t* out = (uint8_t*)malloc((size_t)dw * dh * 4);
+    if (out) {
+        for (int y = 0; y < dh; y++) {
+            int y0 = y * h / dh, y1 = (y + 1) * h / dh;
+            if (y1 <= y0) y1 = y0 + 1;
+            for (int x = 0; x < dw; x++) {
+                int x0 = x * w / dw, x1 = (x + 1) * w / dw;
+                if (x1 <= x0) x1 = x0 + 1;
+                uint32_t sum[4] = { 0, 0, 0, 0 }, cnt = 0;
+                for (int yy = y0; yy < y1; yy++)
+                    for (int xx = x0; xx < x1; xx++, cnt++)
+                        for (int c = 0; c < 4; c++) sum[c] += px[((size_t)yy * w + xx) * 4 + c];
+                for (int c = 0; c < 4; c++) out[((size_t)y * dw + x) * 4 + c] = (uint8_t)(sum[c] / cnt);
+            }
+        }
+    }
+    stbi_image_free(px);
+    if (!out) return NULL;
+    *ow = dw;
+    *oh = dh;
+    return out;
+}
+
 // gamepad/<name>_video.flv (a game's background loop, or "menu"'s) into out as a host path, if it's there; 0 if not.
 static int game_video(const char* name, char* out, size_t n) {
     snprintf(out, n, "%s/gamepad/%s_video.flv", g_folder, name);
@@ -342,6 +404,13 @@ static int art_main(int argc, const char** argv) {
     (void)argc;
     (void)argv;
     for (;;) {
+        if (g_img_state == 1) {
+            g_img_px = load_bg_image(g_img_path, &g_img_w, &g_img_h);
+            if (g_img_px) logf_pad(2, "GamePad: background picture %s (%dx%d)", g_img_path, g_img_w, g_img_h);
+            __sync_synchronize();
+            g_img_state = 2;
+            continue;
+        }
         if (g_job_state != 1) {
             OSSleepTicks(OSMillisecondsToTicks(50));
             continue;
@@ -353,14 +422,19 @@ static int art_main(int argc, const char** argv) {
     return 0;
 }
 
-static void ask_art(void) {
+static int start_art_thread(void) {
     if (!g_art_started) {
         if (!OSCreateThread(&g_art_thread, art_main, 0, NULL, g_art_stack + sizeof(g_art_stack), sizeof(g_art_stack), 25,
                             OS_THREAD_ATTRIB_AFFINITY_CPU0 | OS_THREAD_ATTRIB_DETACHED))
-            return;
+            return 0;
         OSResumeThread(&g_art_thread);
         g_art_started = 1;
     }
+    return 1;
+}
+
+static void ask_art(void) {
+    if (!start_art_thread()) return;
     snprintf(g_job.folder, sizeof(g_job.folder), "%s", g_folder);
     snprintf(g_job.game, sizeof(g_job.game), "%s", g_game);
     g_job_for = g_hint_serial;
@@ -624,6 +698,7 @@ static void choose_background(void) {
     uint32_t serial = 0, game = g_lobby ? gfx_h264_game_tex(1500, &serial) : 0;
     if (v->dec && v->has_picture) gfx_gx2_drc_bg(v->tex, v->tex_serial);
     else if (game) gfx_gx2_drc_bg(game, serial);
+    else if (g_image_tex) gfx_gx2_drc_bg(g_image_tex, g_image_serial);
     else if (v->tex && v->has_picture) gfx_gx2_drc_bg(v->tex, v->tex_serial);
     else gfx_gx2_drc_bg(0, 0);
 }
@@ -654,6 +729,7 @@ static void poll_settings(void) {
     }
     // Hide room code changed in the game's own menu (opened with the code back as the game shows it): start over.
     if (hide_was >= 0 && g_sw[2] >= 0 && g_sw[2] != hide_was) g_room_tv = g_room_keep = 0;
+    g_can_start = read_setting("GamepadStart", 0) == 1; // ("Start Game with Controller")
     if (g_only_master)
         for (int k = 1; k < UI_PAD_VOLS; k++) g_vol[k] = -1;
     g_polled = OSGetSystemTime();
@@ -757,6 +833,8 @@ static void press(int id) {
         g_settings = 0;
         unreveal(); // (its menu may change Hide room code: start from the game's own showing)
         tap_key(RW_KEY_TAB); // (the game's own settings menu: Tab opens it in a lobby)
+    } else if (id == UI_PAD_START) {
+        tap_key(RW_KEY_ENTER); // (A: the game starts when everyone's in)
     } else if (id == UI_PAD_CONTROLLER) {
         g_toast = "Coming in a later build!";
         g_toast_at = OSGetSystemTime();
@@ -796,6 +874,7 @@ static void fill_view(UiPad* p) {
     p->room_revealed = g_sw[2] == 1 && g_room_tv;
     p->room_keep = g_room_keep;
     p->tv_settings = g_room[0] && (!g_phase[0] || !strcmp(g_phase, "lobby"));
+    p->can_start = g_can_start && p->tv_settings;
     p->qr = g_qr;
     p->qr_size = g_qr_size;
 }
@@ -821,6 +900,7 @@ static void redraw(const UiPad* p) {
     MIX(p->room_hidden);
     MIX(p->room_revealed * 2 + p->room_keep);
     MIX(p->tv_settings);
+    MIX(p->can_start);
     MIX(p->qr_size);
     for (int k = 0; k < UI_PAD_FONTS; k++) MIX((uintptr_t)g_font[k]);
 #undef MIX
@@ -911,6 +991,9 @@ void gamepad_stop(void) {
     g_video[0] = 0;
     g_video_from_config = 0;
     g_menu_video[0] = 0;
+    free_image();
+    g_image[0] = 0;
+    g_img_path[0] = 0; // (a picture still being loaded is dropped when it's done)
     g_key_up = 0; // (the game is gone: nothing to let go of)
     g_actions_n = 0;
     g_room[0] = 0;
@@ -943,6 +1026,56 @@ static void set_video(const char* path) {
     }
 }
 
+static void free_image(void) {
+    if (g_image_tex) gfx_tex_free(g_image_tex);
+    g_image_tex = g_image_serial = 0;
+}
+
+// The still background (the art thread loads it; image_frame takes it).
+static void set_image(const char* path) {
+    if (!strcmp(path, g_image)) return;
+    snprintf(g_image, sizeof(g_image), "%s", path);
+    free_image();
+    if (g_img_state == 0) g_img_path[0] = 0; // (so a picture shown before, or one that failed, is loaded again)
+}
+
+static void image_frame(void) {
+    if (g_img_state == 2) {
+        // (a picture that's no longer wanted is dropped)
+        if (g_img_px && !strcmp(g_img_path, g_image) && !g_image_tex) {
+            g_image_tex = gfx_tex_create((uint32_t)g_img_w, (uint32_t)g_img_h, g_img_px, (uint32_t)g_img_w * 4);
+            g_image_serial = g_image_tex ? gfx_tex_serial(g_image_tex) : 0;
+        }
+        free(g_img_px);
+        g_img_px = NULL;
+        __sync_synchronize();
+        g_img_state = 0;
+    }
+    if (g_image[0] && !g_image_tex && g_img_state == 0 && strcmp(g_img_path, g_image) && start_art_thread()) {
+        snprintf(g_img_path, sizeof(g_img_path), "%s", g_image);
+        __sync_synchronize();
+        g_img_state = 1;
+    }
+}
+
+// The background for a game (or "menu"): its loop, else its picture, else the menu's loop, else the menu's picture.
+static void use_background(const char* name) {
+    char path[400];
+    if (name && name[0] && game_video(name, path, sizeof(path))) {
+        set_video(path);
+        set_image("");
+    } else if (name && name[0] && game_image(name, path, sizeof(path))) {
+        set_video("");
+        set_image(path);
+    } else if (g_menu_video[0]) {
+        set_video(g_menu_video);
+        set_image("");
+    } else {
+        set_video("");
+        set_image(game_image("menu", path, sizeof(path)) ? path : "");
+    }
+}
+
 // The video the game itself played in its lobby (unless gamepad.txt names one): only one of this game's.
 static void video_from_game(void) {
     if (g_video_from_config) return;
@@ -957,6 +1090,7 @@ static void video_from_game(void) {
     }
     g_lobby = 1;
     set_video(path);
+    set_image(""); // (the lobby's video from here on)
 }
 
 static void room_frame(void) {
@@ -995,9 +1129,7 @@ static void picker_frame(void) {
     g_picker_serial = serial;
     snprintf(g_picker, sizeof(g_picker), "%s", name);
     if (g_game[0] || g_lobby || g_video_from_config) return; // (in a game: its own)
-    char gv[400];
-    if (g_picker[0] && game_video(g_picker, gv, sizeof(gv))) set_video(gv);
-    else set_video(g_menu_video);
+    use_background(g_picker);
 }
 
 static void art_frame(void) {
@@ -1017,10 +1149,7 @@ static void art_frame(void) {
         g_video_serial_base = rw_core_video_hint(unused, sizeof(unused));
         g_lobby = 0;
         g_video_from_config = 0;
-        char gv[400];
-        if (!g_game[0] && g_picker[0] && game_video(g_picker, gv, sizeof(gv))) set_video(gv);
-        else if (g_game[0] && game_video(g_game, gv, sizeof(gv))) set_video(gv);
-        else set_video(g_menu_video);
+        use_background(g_game[0] ? g_game : g_picker);
         ask_art();
     }
     if (g_job_state == 2) {
@@ -1059,6 +1188,7 @@ int gamepad_frame(const VPADStatus* vs, float logic_ms) {
     if (g_jackbox) {
         picker_frame();
         video_from_game();
+        image_frame();
         room_frame();
         video_step(logic_ms);
         choose_background();
