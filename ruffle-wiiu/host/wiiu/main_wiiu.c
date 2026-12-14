@@ -483,6 +483,7 @@ static uint8_t* g_res_low; // the lowest byte the game's memory uses (it grows d
 
 static void* take_reserve(uint64_t min_bytes, uint64_t max_bytes, uint64_t* size_out);
 uintptr_t gfx_pool_top(void);
+int gfx_pool_make_room(uintptr_t need_low);
 int gfx_gpu_short_take(void);
 
 void* rw_mem_reserve(uint64_t min_bytes, uint64_t max_bytes, uint64_t* size_out) {
@@ -510,7 +511,8 @@ int rw_mem_release(void* p) {
 int rw_mem_can_grow(void* block, uint64_t spare) {
     if (block != g_res) return 1;
     uint8_t* low = (uint8_t*)block + spare;
-    if (low < (uint8_t*)gfx_pool_top()) return 0;
+    // GPU memory in the way: its blocks up there are moved down into holes, if they can be.
+    if (low < (uint8_t*)gfx_pool_top() && !gfx_pool_make_room((uintptr_t)low)) return 0;
     g_res_low = low;
     return 1;
 }

@@ -308,6 +308,7 @@ void w2c_rw_host_tex_free(struct w2c_rw* rw, u32 id) { (void)rw; gfx_tex_free(id
 u32 w2c_rw_host_tex_blank(struct w2c_rw* rw, u32 id) { (void)rw; return gfx_tex_blank(id); }
 
 u32 w2c_rw_host_tex_evict_pick(struct w2c_rw* rw) { (void)rw; return gfx_tex_evict_pick(); }
+u32 w2c_rw_host_mem_room(struct w2c_rw* rw) { (void)rw; return gfx_mem_room_mb(); }
 
 u32 w2c_rw_host_tex_size(struct w2c_rw* rw, u32 id) { (void)rw; return gfx_tex_size(id); }
 
