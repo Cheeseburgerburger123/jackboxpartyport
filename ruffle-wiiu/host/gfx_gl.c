@@ -290,6 +290,10 @@ uint32_t gfx_tex_evict_pick(void) {
     return 0;
 }
 
+uint32_t gfx_mem_room_mb(void) {
+    return 0xffffffffu;
+}
+
 uint32_t gfx_tex_size(uint32_t id) {
     (void)id;
     return 0;

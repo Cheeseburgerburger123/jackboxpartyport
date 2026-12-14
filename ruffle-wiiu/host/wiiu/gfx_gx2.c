@@ -916,6 +916,7 @@ static int target_ok(Tex* t) {
 // no memory when it was made).
 #define EVICT_ABOVE (160u << 20)  // GPU memory in use from which pictures are moved out
 #define EVICT_IDLE_FRAMES 600     // not drawn or changed for this many frames (10 s at 60 fps)
+#define EVICT_KEEP_ROOM ((uintptr_t)96 << 20) // none moved out with less than this left for the game's memory
 static uint32_t g_evict_cursor;
 
 void gfx_tex_set_evictable(uint32_t id) {
@@ -931,9 +932,177 @@ static int evict_candidate(Tex* t) {
            g_frame_no - last >= EVICT_IDLE_FRAMES && t->drawn_epoch != g_epoch && t->drawn_epoch != g_prev_epoch;
 }
 
+// Room left between the game's memory and the top of GPU memory in the shared block (all of it when there's none).
+static uintptr_t pool_room(void) {
+    uint8_t* base;
+    uint8_t* end;
+    uint8_t* low;
+    rw_res_range(&base, &end, &low);
+    if (!base) return UINTPTR_MAX;
+    uintptr_t top = g_pool_brk ? g_pool_brk : (uintptr_t)base;
+    return (uintptr_t)low > top ? (uintptr_t)low - top : 0;
+}
+
+uint32_t gfx_mem_room_mb(void) {
+    uintptr_t r = pool_room();
+    return r == UINTPTR_MAX ? 0xffffffffu : (uint32_t)(r >> 20);
+}
+
+// Moving GPU memory down, so the game's memory can grow (gfx_pool_make_room).
+typedef struct {
+    void** where; // the pointer to change
+    uint32_t size, align;
+    uint32_t kind; // GX2_INVALIDATE_MODE_CPU_TEXTURE or _CPU_ATTRIBUTE_BUFFER
+} PoolMove;
+
+static uint32_t blk_peek(uintptr_t p) {
+    if (!g_blk_cap) return 0;
+    for (uint32_t i = blk_hash(p) & (g_blk_cap - 1), n = 0; n < g_blk_cap; i = (i + 1) & (g_blk_cap - 1), n++) {
+        if (g_blk_ptr[i] == p) return g_blk_size[i];
+        if (!g_blk_ptr[i]) return 0;
+    }
+    return 0;
+}
+
+static uintptr_t pool_round(uint32_t n) {
+    return (n + POOL_ROUND - 1) & ~(uintptr_t)(POOL_ROUND - 1);
+}
+
+// A block for `size` in a free range wholly below `limit`, or NULL. Never raises the top.
+static void* pool_alloc_below(uint32_t size, uint32_t align, uintptr_t limit) {
+    uintptr_t n = pool_round(size);
+    uintptr_t mask = (uintptr_t)(align ? align : 1) - 1;
+    for (uint32_t i = 0; i < g_pool_nfree; i++) {
+        if (g_pool_free[i].start >= limit) break;
+        uintptr_t a = (g_pool_free[i].start + mask) & ~mask;
+        uintptr_t e = g_pool_free[i].end < limit ? g_pool_free[i].end : limit;
+        if (a + n > e) continue;
+        uintptr_t s = g_pool_free[i].start, fe = g_pool_free[i].end;
+        memmove(&g_pool_free[i], &g_pool_free[i + 1], (g_pool_nfree - i - 1) * sizeof(PoolRange));
+        g_pool_nfree--;
+        pool_add_free(s, a);
+        pool_add_free(a + n, fe);
+        return (void*)a;
+    }
+    return NULL;
+}
+
+static void pool_move_add(PoolMove* list, uint32_t* n, uint32_t cap, void** where, uint32_t align, uint32_t kind,
+                          uintptr_t limit, uint64_t* bytes) {
+    uintptr_t p = (uintptr_t)*where;
+    if (!p || !in_pool(*where)) return;
+    uint32_t size = blk_peek(p);
+    if (!size || p + pool_round(size) <= limit) return;
+    if (*n < cap) {
+        list[*n].where = where;
+        list[*n].size = size;
+        list[*n].align = align < POOL_ROUND ? POOL_ROUND : align;
+        list[*n].kind = kind;
+        (*n)++;
+    }
+    *bytes += pool_round(size);
+}
+
+// The game's memory needs to grow down to `need_low`, but GPU memory reaches above it. GPU memory is often mostly
+// holes by then (pictures moved out, shapes freed), with a few blocks still high up: Quiplash 3's "Play again with
+// the same players" crashed when the game's memory couldn't grow by 1 MB, with the top of GPU memory where it had
+// been for minutes. So pictures and shapes up there are copied into holes further down (after a GPU wait, so it
+// isn't using them). Pictures drawn into and anything else of unknown use stay where they are: then nothing is
+// moved. 1 if the top is now at or below `need_low`.
+int gfx_pool_make_room(uintptr_t need_low) {
+    if (g_gpu_lost || !g_pool_brk) return 0;
+    release_pending_now(); // (also waits for the GPU: nothing in flight reads what's moved)
+    if (g_pool_brk <= need_low) return 1;
+    static uint32_t logged;
+    // What's up there: every block, and those that can move.
+    uint64_t above = 0;
+    for (uint32_t i = 0; i < g_blk_cap; i++) {
+        uintptr_t p = g_blk_ptr[i];
+        if (p <= BLK_DEAD || !in_pool((void*)p)) continue;
+        if (p + pool_round(g_blk_size[i]) > need_low) above += pool_round(g_blk_size[i]);
+    }
+    uint32_t cap = 4096, n = 0;
+    PoolMove* list = (PoolMove*)malloc(cap * sizeof(PoolMove));
+    if (!list) return 0;
+    uint64_t movable = 0;
+    for (uint32_t i = 1; i < g_ntexs; i++) {
+        Tex* t = &g_texs[i];
+        if (!t->used || t->has_target) continue;
+        if (g_pack.busy && t->tex.surface.image && t->tex.surface.image == g_pack.src) continue; // (being read)
+        uint32_t align = t->tex.surface.alignment;
+        pool_move_add(list, &n, cap, &t->tex.surface.image, align, GX2_INVALIDATE_MODE_CPU_TEXTURE, need_low, &movable);
+        if (t->tex.surface.mipmaps)
+            pool_move_add(list, &n, cap, &t->tex.surface.mipmaps, align, GX2_INVALIDATE_MODE_CPU_TEXTURE, need_low,
+                          &movable);
+    }
+    for (uint32_t i = 1; i < g_nmeshes; i++) {
+        Mesh* m = &g_meshes[i];
+        if (!m->used) continue;
+        pool_move_add(list, &n, cap, (void**)&m->verts, GX2_VERTEX_BUFFER_ALIGNMENT, GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                      need_low, &movable);
+        pool_move_add(list, &n, cap, (void**)&m->idx, GX2_INDEX_BUFFER_ALIGNMENT, GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                      need_low, &movable);
+    }
+    uint64_t holes = 0;
+    for (uint32_t i = 0; i < g_pool_nfree && g_pool_free[i].start < need_low; i++)
+        holes += (g_pool_free[i].end < need_low ? g_pool_free[i].end : need_low) - g_pool_free[i].start;
+    if (movable != above || n == cap || movable > holes) {
+        if (logged < 10) {
+            logged++;
+            char m[256];
+            snprintf(m, sizeof(m),
+                     "GPU memory can't make room for the game's memory: %u KB in use above the line, %u KB of it movable "
+                     "(%u blocks), %u KB free below it",
+                     (unsigned)(above >> 10), (unsigned)(movable >> 10), (unsigned)n, (unsigned)(holes >> 10));
+            plat_log(1, m);
+        }
+        free(list);
+        return 0;
+    }
+    // Biggest first: they're the hardest to place.
+    for (uint32_t i = 1; i < n; i++)
+        for (uint32_t j = i; j > 0 && list[j].size > list[j - 1].size; j--) {
+            PoolMove tmp = list[j];
+            list[j] = list[j - 1];
+            list[j - 1] = tmp;
+        }
+    uint32_t moved = 0;
+    uint64_t moved_bytes = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        PoolMove* mv = &list[i];
+        void* old = *mv->where;
+        void* p = pool_alloc_below(mv->size, mv->align, need_low);
+        if (!p) continue;
+        DCFlushRange(old, mv->size); // (the CPU's latest writes reach memory first)
+        memcpy(p, old, mv->size);
+        DCFlushRange(p, mv->size);
+        GX2Invalidate((GX2InvalidateMode)mv->kind, p, mv->size);
+        blk_put((uintptr_t)p, mv->size);
+        g_gpu_bytes += mv->size;
+        g_gpu_blocks++;
+        *mv->where = p;
+        gpu_free_now(old);
+        moved++;
+        moved_bytes += mv->size;
+    }
+    free(list);
+    int ok = g_pool_brk <= need_low;
+    if (logged < 10) {
+        logged++;
+        char m[200];
+        snprintf(m, sizeof(m), "GPU memory moved down to make room for the game's memory: %u KB in %u blocks%s",
+                 (unsigned)(moved_bytes >> 10), (unsigned)moved, ok ? "" : " (not enough)");
+        plat_log(ok ? 2 : 1, m);
+    }
+    return ok;
+}
+
 // A picture to move out now (0: none, or memory isn't short).
 uint32_t gfx_tex_evict_pick(void) {
     if (g_gpu_lost || g_ntexs < 2) return 0;
+    // Moving a picture out copies it into the game's memory, which shares the block with GPU memory: with little room
+    // left between them, that only brings the game's memory nearer to running out.
+    if (pool_room() < EVICT_KEEP_ROOM) return 0;
     int recent_failure = g_alloc_failed_frame && g_frame_no + 1 - g_alloc_failed_frame < EVICT_IDLE_FRAMES;
     if (g_gpu_bytes < EVICT_ABOVE && !recent_failure) return 0;
     for (uint32_t n = 0; n < 512; n++) {
