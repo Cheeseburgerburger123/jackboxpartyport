@@ -99,6 +99,7 @@ pub extern "C" fn rw_free(ptr: *mut u8, len: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn rw_start(url: *const u8, url_len: u32, width: u32, height: u32) -> i32 {
     let _ = tracing::subscriber::set_global_default(HostLog);
+    let _tag = swf::alloc_tag::Scope::new(swf::alloc_tag::START);
     std::panic::set_hook(Box::new(|info| host::log(0, &format!("panic: {info}"))));
 
     let url = unsafe { std::slice::from_raw_parts(url, url_len as usize) };
@@ -170,6 +171,7 @@ pub extern "C" fn rw_start(url: *const u8, url_len: u32, width: u32, height: u32
 #[unsafe(no_mangle)]
 pub extern "C" fn rw_tick(dt_ms: f64) -> i32 {
     let Some(s) = state() else { return 0 };
+    let _tag = swf::alloc_tag::Scope::new(swf::alloc_tag::LOGIC);
     net::wake_all();
     s.executor.run();
     let mut player = s.player.lock().unwrap();
@@ -221,6 +223,7 @@ pub extern "C" fn rw_stage_size() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rw_render() {
+    let _tag = swf::alloc_tag::Scope::new(swf::alloc_tag::DRAWING);
     if let Some(s) = state() {
         s.player.lock().unwrap().render();
     }

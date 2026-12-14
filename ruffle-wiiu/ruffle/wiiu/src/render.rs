@@ -779,6 +779,7 @@ impl RenderBackend for HostRenderer {
     }
 
     fn register_bitmap(&mut self, bitmap: Bitmap<'_>) -> Result<BitmapHandle, Error> {
+        let _tag = swf::alloc_tag::Scope::new(swf::alloc_tag::UPLOAD);
         let (bitmap, w, h) = self.upload(bitmap);
         let id = unsafe { host::host_tex_create(w, h, bitmap.data().as_ptr(), w * 4) };
         retry::picture_uploaded(id, bitmap.data(), w, h);
@@ -795,6 +796,7 @@ impl RenderBackend for HostRenderer {
         bitmap: Bitmap<'_>,
         region: PixelRegion,
     ) -> Result<(), Error> {
+        let _tag = swf::alloc_tag::Scope::new(swf::alloc_tag::UPLOAD);
         let texture = as_texture(handle);
         retry::picture_forget(texture.id); // (the kept pixels are out of date now)
         let (bitmap, w, _) = self.upload(bitmap);

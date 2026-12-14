@@ -13,6 +13,7 @@ extern crate flate2;
 extern crate num_derive;
 extern crate num_traits;
 
+pub mod alloc_tag;
 pub mod avm1;
 pub mod avm2;
 pub mod error;

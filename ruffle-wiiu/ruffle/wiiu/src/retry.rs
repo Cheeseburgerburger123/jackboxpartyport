@@ -132,6 +132,7 @@ fn game_memory_bytes() -> usize {
 /// here, with those waiting for memory, and uploaded again when the game next draws them (picture_drawn). Late in a
 /// Quiplash 3 game the GPU held the pictures of every round so far, and the credits got no memory at all.
 fn evict_step() {
+    let _tag = swf::alloc_tag::Scope::new(swf::alloc_tag::KEPT);
     let mut moved = 0usize;
     while moved < EVICT_BYTES_PER_FRAME {
         let id = unsafe { host::host_tex_evict_pick() };
@@ -252,6 +253,7 @@ impl Drop for MeshSlot {
 
 /// After uploading a picture: if the host got no memory for it, keep its pixels to upload again later.
 pub fn picture_uploaded(id: u32, rgba: &[u8], w: u32, h: u32) {
+    let _tag = swf::alloc_tag::Scope::new(swf::alloc_tag::KEPT);
     if id == 0 || w == 0 || h == 0 || unsafe { host::host_tex_blank(id) } == 0 {
         return;
     }

@@ -10,9 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Size classes: under 4 KB, under 64 KB, under 1 MB, 1 MB and up.
 const CLASS_LIMITS: [usize; 3] = [4 << 10, 64 << 10, 1 << 20];
-/// Blocks this big are listed one by one (most kept at once: the rest are only counted).
+/// Blocks this big are listed one by one, with what made them (swf::alloc_tag).
 const BIG: usize = 256 << 10;
-const BIG_MAX: usize = 512;
 
 pub struct Counting;
 
@@ -20,10 +19,6 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static CLASS_BYTES: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static CLASS_COUNT: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
-
-// The engine runs on one thread (wasm32-wasip1), so the table needs no lock.
-static mut BIG_PTR: [usize; BIG_MAX] = [0; BIG_MAX];
-static mut BIG_SIZE: [usize; BIG_MAX] = [0; BIG_MAX];
 
 fn class(size: usize) -> usize {
     CLASS_LIMITS.iter().position(|&l| size < l).unwrap_or(3)
@@ -41,14 +36,7 @@ fn added(p: *mut u8, size: usize) {
     CLASS_BYTES[c].fetch_add(size, Ordering::Relaxed);
     CLASS_COUNT[c].fetch_add(1, Ordering::Relaxed);
     if size >= BIG {
-        unsafe {
-            let ptrs = &mut *std::ptr::addr_of_mut!(BIG_PTR);
-            let sizes = &mut *std::ptr::addr_of_mut!(BIG_SIZE);
-            if let Some(i) = ptrs.iter().position(|&q| q == 0) {
-                ptrs[i] = p as usize;
-                sizes[i] = size;
-            }
-        }
+        swf::alloc_tag::big_added(p as usize, size);
     }
 }
 
@@ -58,12 +46,7 @@ fn removed(p: *mut u8, size: usize) {
     CLASS_BYTES[c].fetch_sub(size, Ordering::Relaxed);
     CLASS_COUNT[c].fetch_sub(1, Ordering::Relaxed);
     if size >= BIG {
-        unsafe {
-            let ptrs = &mut *std::ptr::addr_of_mut!(BIG_PTR);
-            if let Some(i) = ptrs.iter().position(|&q| q == p as usize) {
-                ptrs[i] = 0;
-            }
-        }
+        swf::alloc_tag::big_removed(p as usize);
     }
 }
 
@@ -86,13 +69,22 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // (A block that grows keeps its label.)
+        let tag = if layout.size() >= BIG { big_tag(p as usize) } else { None };
         let q = unsafe { System.realloc(p, layout, new_size) };
         if !q.is_null() {
             removed(p, layout.size());
             added(q, new_size);
+            if let Some(tag) = tag {
+                swf::alloc_tag::mark(q as usize, tag);
+            }
         }
         q
     }
+}
+
+fn big_tag(p: usize) -> Option<u8> {
+    swf::alloc_tag::tag_of(p)
 }
 
 /// The game's memory (wasm linear memory) in bytes.
@@ -114,11 +106,18 @@ pub fn log_now(why: &str) {
     let total = memory_bytes();
     let (cb, cn): (Vec<usize>, Vec<usize>) =
         (0..4).map(|i| (CLASS_BYTES[i].load(Ordering::Relaxed), CLASS_COUNT[i].load(Ordering::Relaxed))).unzip();
-    let mut big: Vec<usize> = unsafe {
-        let ptrs = &*std::ptr::addr_of!(BIG_PTR);
-        let sizes = &*std::ptr::addr_of!(BIG_SIZE);
-        ptrs.iter().zip(sizes.iter()).filter(|(p, _)| **p != 0).map(|(_, s)| *s).collect()
-    };
+    let mut big: Vec<usize> = Vec::new();
+    let mut by_tag = [(0usize, 0usize); swf::alloc_tag::COUNT];
+    swf::alloc_tag::each(|s, t| {
+        big.push(s);
+        let e = &mut by_tag[(t as usize).min(swf::alloc_tag::COUNT - 1)];
+        e.0 += s;
+        e.1 += 1;
+    });
+    let made_by: Vec<String> = (0..swf::alloc_tag::COUNT)
+        .filter(|&i| by_tag[i].1 > 0)
+        .map(|i| format!("{} {} MB in {}", swf::alloc_tag::NAMES[i], by_tag[i].0 >> 20, by_tag[i].1))
+        .collect();
     big.sort_unstable_by(|a, b| b.cmp(a));
     let listed: usize = big.iter().sum();
     let top: Vec<String> = big.iter().take(12).map(|s| format!("{}K", s >> 10)).collect();
@@ -138,7 +137,7 @@ pub fn log_now(why: &str) {
         &format!(
             "game memory ({why}): {} MB, of it in use {} MB (most ever {} MB), free inside {} MB; in use by block size: \
              <4K {} MB in {}, <64K {} MB in {}, <1M {} MB in {}, 1M+ {} MB in {}; blocks of 256K+ {} MB in {}, \
-             biggest {}; repeated sizes {}",
+             biggest {}; repeated sizes {}; 256K+ made by: {}",
             mb(total),
             mb(live),
             mb(PEAK.load(Ordering::Relaxed)),
@@ -154,7 +153,8 @@ pub fn log_now(why: &str) {
             mb(listed),
             big.len(),
             top.join(" "),
-            if common.is_empty() { "none".to_string() } else { common.join(" ") }
+            if common.is_empty() { "none".to_string() } else { common.join(" ") },
+            made_by.join(", ")
         ),
     );
 }

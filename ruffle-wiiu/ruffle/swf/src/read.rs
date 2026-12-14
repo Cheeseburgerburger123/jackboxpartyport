@@ -70,6 +70,7 @@ pub fn extract_swz(input: &[u8]) -> Result<Vec<u8>> {
 /// println!("FPS: {}", swf_stream.header.frame_rate());
 /// ```
 pub fn decompress_swf<'a, R: Read + 'a>(mut input: R) -> Result<SwfBuf> {
+    let _tag = crate::alloc_tag::Scope::new(crate::alloc_tag::SWF);
     // Read SWF header.
     let compression = read_compression_type(&mut input)?;
 

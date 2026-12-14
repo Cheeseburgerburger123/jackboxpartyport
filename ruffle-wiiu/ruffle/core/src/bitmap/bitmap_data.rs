@@ -749,11 +749,13 @@ impl std::fmt::Debug for BitmapRawData<'_> {
 
 impl<'gc> BitmapRawData<'gc> {
     pub fn new(width: u32, height: u32, transparency: bool, fill_color: u32) -> Self {
+        let pixels = vec![
+            Color::bgra_u32(fill_color).to_premultiplied_alpha(transparency);
+            width as usize * height as usize
+        ];
+        swf::alloc_tag::mark(pixels.as_ptr() as usize, swf::alloc_tag::BITMAPDATA);
         Self {
-            pixels: vec![
-                Color::bgra_u32(fill_color).to_premultiplied_alpha(transparency);
-                width as usize * height as usize
-            ],
+            pixels,
             width,
             height,
             transparency,
@@ -773,6 +775,7 @@ impl<'gc> BitmapRawData<'gc> {
         transparency: bool,
         pixels: Vec<Color>,
     ) -> Self {
+        swf::alloc_tag::mark(pixels.as_ptr() as usize, swf::alloc_tag::BITMAPDATA);
         Self {
             pixels,
             width,
