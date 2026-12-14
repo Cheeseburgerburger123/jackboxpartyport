@@ -1011,7 +1011,7 @@ static void pool_move_add(PoolMove* list, uint32_t* n, uint32_t cap, void** wher
 // been for minutes. So pictures and shapes up there are copied into holes further down (after a GPU wait, so it
 // isn't using them). Pictures drawn into and anything else of unknown use stay where they are: then nothing is
 // moved. 1 if the top is now at or below `need_low`.
-int gfx_pool_make_room(uintptr_t need_low) {
+static int pool_make_room_ex(uintptr_t need_low, int log_fail) {
     if (g_gpu_lost || !g_pool_brk) return 0;
     release_pending_now(); // (also waits for the GPU: nothing in flight reads what's moved)
     if (g_pool_brk <= need_low) return 1;
@@ -1049,7 +1049,7 @@ int gfx_pool_make_room(uintptr_t need_low) {
     for (uint32_t i = 0; i < g_pool_nfree && g_pool_free[i].start < need_low; i++)
         holes += (g_pool_free[i].end < need_low ? g_pool_free[i].end : need_low) - g_pool_free[i].start;
     if (movable != above || n == cap || movable > holes) {
-        if (logged < 10) {
+        if (log_fail && logged < 10) {
             logged++;
             char m[256];
             snprintf(m, sizeof(m),
@@ -1097,6 +1097,43 @@ int gfx_pool_make_room(uintptr_t need_low) {
         plat_log(ok ? 2 : 1, m);
     }
     return ok;
+}
+
+int gfx_pool_make_room(uintptr_t need_low) {
+    return pool_make_room_ex(need_low, 1);
+}
+
+// Once the game's memory and GPU memory are close (under EVICT_KEEP_ROOM), pictures are no longer moved out of GPU
+// memory, and the final round flickered as its pictures waited for memory: in Quiplash 3 the top of GPU memory stayed
+// at 138 MB from round 3 on, with what had been moved out leaving holes below it. So every few seconds while it's
+// that close, GPU memory is packed down to leave more room (each try waits for the GPU once). If it can't be (blocks
+// that can't move are up there), tries come less often.
+#define COMPACT_EVERY 300        // frames between tries (5 s at 60 fps)
+#define COMPACT_AFTER_FAIL 1800  // after a try that moved nothing (30 s)
+static void compact_step(void) {
+    static uint32_t next_frame, fails;
+    if (g_gpu_lost || !g_pool_brk || g_frame_no < next_frame) return;
+    uintptr_t room = pool_room();
+    if (room == UINTPTR_MAX || room >= EVICT_KEEP_ROOM) return;
+    uint8_t* base;
+    uint8_t* end;
+    uint8_t* low;
+    rw_res_range(&base, &end, &low);
+    // Aim for plenty of room, then less.
+    static const uint32_t goals_mb[] = { 64, 48, 36 };
+    int ok = 0;
+    for (uint32_t i = 0; i < sizeof(goals_mb) / sizeof(goals_mb[0]) && !ok; i++) {
+        uintptr_t goal = (uintptr_t)goals_mb[i] << 20;
+        if ((uintptr_t)low < (uintptr_t)base + goal) continue;
+        ok = pool_make_room_ex((uintptr_t)low - goal, i + 1 == sizeof(goals_mb) / sizeof(goals_mb[0]) && fails < 3);
+    }
+    if (ok) {
+        fails = 0;
+        next_frame = g_frame_no + COMPACT_EVERY;
+    } else {
+        fails++;
+        next_frame = g_frame_no + COMPACT_AFTER_FAIL;
+    }
 }
 
 // A picture to move out now (0: none, or memory isn't short).
@@ -2983,6 +3020,7 @@ void gfx_gx2_present(void) {
     g_prev_ts = ts;
     g_frame_no++;
     check_heap_room();
+    compact_step();
     pack_step();
     g_prev_epoch = g_epoch;
     g_epoch++;
