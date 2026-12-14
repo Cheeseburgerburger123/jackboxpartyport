@@ -84,6 +84,9 @@ pub fn next_frame() {
     if frame % 30 == 0 {
         drop_if_short();
     }
+    if frame % 900 == 0 {
+        crate::memstat::log_now("every 900 frames");
+    }
     evict_step();
 }
 

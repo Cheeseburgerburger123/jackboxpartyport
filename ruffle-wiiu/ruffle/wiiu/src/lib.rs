@@ -5,6 +5,7 @@ mod audio;
 mod context3d;
 mod filters;
 mod host;
+mod memstat;
 mod navigator;
 mod net;
 mod pixel_bender;
@@ -14,6 +15,9 @@ mod site;
 mod storage;
 mod ui;
 mod video;
+
+#[global_allocator]
+static ALLOC: memstat::Counting = memstat::Counting;
 
 use ruffle_core::backend::audio::AudioMixerProxy;
 use ruffle_core::backend::navigator::NullExecutor;
@@ -180,6 +184,13 @@ pub extern "C" fn rw_tick(dt_ms: f64) -> i32 {
 pub extern "C" fn rw_collect() {
     if let Some(s) = state() {
         s.player.lock().unwrap().collect_garbage();
+    }
+    // (After a collection, what's left is what the game really holds. At most every ~10 s: they can come often.)
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if now >= LAST.load(std::sync::atomic::Ordering::Relaxed) + 10 {
+        LAST.store(now, std::sync::atomic::Ordering::Relaxed);
+        memstat::log_now("after freeing what the game no longer uses");
     }
 }
 
