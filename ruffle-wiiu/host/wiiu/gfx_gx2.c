@@ -142,8 +142,13 @@ static void gpu_sync(void) {
 // menu sat ~8 ms a frame in that wait before writing its picture).
 static OSTime g_blit_ts;
 
+static OSTime g_gpu_wait_ticks; // time spent waiting in gpu_wait_last_frame since pack_step last looked
+
 static void gpu_wait_last_frame(void) {
-    if (!g_gpu_lost && g_blit_ts) GX2WaitTimeStamp(g_blit_ts);
+    if (g_gpu_lost || !g_blit_ts) return;
+    OSTime t0 = OSGetSystemTime();
+    GX2WaitTimeStamp(g_blit_ts);
+    g_gpu_wait_ticks += OSGetSystemTime() - t0;
 }
 
 // GPU memory in use (pictures, shapes, buffers), for the log and the memory limit: block sizes are kept
@@ -614,7 +619,7 @@ typedef struct {
     const uint8_t* src;
     uint32_t src_pitch, src_size; // bytes between rows; the whole image
     uint8_t* dst;
-    uint32_t dst_pitch, dst_size; // bytes between rows of 4x4 blocks; the whole image
+    uint32_t dst_blocks, dst_size; // the surface's pitch in 4x4 blocks; the whole image
     uint32_t w, h;
     int free_src;   // the picture was freed meanwhile: its memory goes once the worker is done with it
     GX2Texture tex; // its compressed layout
@@ -629,12 +634,22 @@ static OSMessage g_pack_msgs[4];
 static OSThread g_pack_worker __attribute__((aligned(16)));
 static uint8_t g_pack_stack[32 * 1024] __attribute__((aligned(16)));
 
+// Where 4x4 block (bx, by) is in a BC3 surface tiled GX2_TILE_MODE_TILED_1D_THIN1 (`pitch` in blocks, a multiple of 8).
+// Run #45 stored them LINEAR_ALIGNED: the GPU then took ~150 ms a frame and the console froze (the GPU doesn't sample
+// compressed pictures laid out that way). Tiled: rows of 8x8-block micro tiles of 1 KB each, and within one the blocks
+// in the order AMD's address library (decaf-emu/addrlib, ComputePixelIndexWithinMicroTile) gives 128-bit elements of a
+// displayable surface: index bits y0 x0 x1 x2 y1 y2.
+static inline size_t bc3_offset(uint32_t bx, uint32_t by, uint32_t pitch) {
+    uint32_t idx = (by & 1) | (bx & 1) << 1 | (bx >> 1 & 1) << 2 | (bx >> 2 & 1) << 3 | (by >> 1 & 1) << 4 |
+                   (by >> 2 & 1) << 5;
+    return ((size_t)(by >> 3) * (pitch >> 3) + (bx >> 3)) * 1024 + idx * 16;
+}
+
 static void pack_job_run(PackJob* j) {
     // (The main core flushed these pixels when it wrote them; this core may still hold old copies of the lines.)
     DCInvalidateRange((void*)j->src, j->src_size);
     uint8_t block[64];
     for (uint32_t by = 0; by < (j->h + 3) / 4; by++) {
-        uint8_t* out = j->dst + (size_t)by * j->dst_pitch;
         for (uint32_t bx = 0; bx < (j->w + 3) / 4; bx++) {
             for (uint32_t py = 0; py < 4; py++) {
                 uint32_t y = by * 4 + py;
@@ -646,7 +661,7 @@ static void pack_job_run(PackJob* j) {
                     memcpy(block + (py * 4 + px) * 4, row + x * 4, 4);
                 }
             }
-            stb_compress_dxt_block(out + bx * 16, block, 1, STB_DXT_NORMAL);
+            stb_compress_dxt_block(j->dst + bc3_offset(bx, by, j->dst_blocks), block, 1, STB_DXT_NORMAL);
         }
     }
     DCFlushRange(j->dst, j->dst_size);
@@ -719,12 +734,12 @@ static void bc3_block(const uint8_t* b, uint8_t* px) {
 // Part of a compressed picture to RGBA rows `out_pitch` bytes apart.
 static void bc3_read(const Tex* t, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t* out, uint32_t out_pitch) {
     const uint8_t* img = (const uint8_t*)t->tex.surface.image;
-    uint32_t pitch = t->tex.surface.pitch * 16; // (the pitch of a compressed surface counts 4x4 blocks)
+    uint32_t pitch = t->tex.surface.pitch; // (the pitch of a compressed surface counts 4x4 blocks)
     DCInvalidateRange((void*)img, t->tex.surface.imageSize); // (written by the other core)
     uint8_t px[64];
     for (uint32_t by = y / 4; by <= (y + h - 1) / 4 && h && w; by++) {
         for (uint32_t bx = x / 4; bx <= (x + w - 1) / 4; bx++) {
-            bc3_block(img + (size_t)by * pitch + bx * 16, px);
+            bc3_block(img + bc3_offset(bx, by, pitch), px);
             for (uint32_t py = 0; py < 4; py++) {
                 uint32_t yy = by * 4 + py;
                 if (yy < y || yy >= y + h) continue;
@@ -804,15 +819,51 @@ static int pack_candidate(const Tex* t) {
 }
 
 // Once a frame: takes the worker's finished picture and hands it the next one.
-// Off: on the console (run #45) things went wrong as soon as the first pictures were stored compressed. Each frame
-// then waited ~150 ms for the GPU, loading Quiplash 3 took twice as long, video conversion slowed to ~280 ms a picture
-// and the console froze. Most likely the GPU doesn't take BC3 in GX2_TILE_MODE_LINEAR_ALIGNED; a tiled surface
-// (filled by GX2CopySurface from a linear one) would be the next thing to try.
-#define PACK_ENABLED 0
+// Run #45 (linear layout) made each frame wait ~150 ms for the GPU and the console froze, so it was off; now the
+// surfaces are tiled (bc3_offset). In case the GPU still struggles: once pictures are compressed, 30 frames in a row
+// waiting 60 ms or more for the GPU switch it off, and the compressed pictures are unpacked again, a few a frame.
+#define PACK_ENABLED 1
+#define PACK_SLOW_MS 60
+#define PACK_SLOW_FRAMES 30
+static int g_pack_off;
 
 static void pack_step(void) {
     pack_finish();
     if (!PACK_ENABLED) return;
+    {
+        static uint32_t slow, frames, sum_ms, max_ms;
+        uint32_t ms = (uint32_t)OSTicksToMilliseconds(g_gpu_wait_ticks);
+        g_gpu_wait_ticks = 0;
+        if (g_packed_count && !g_pack_off) {
+            slow = ms >= PACK_SLOW_MS ? slow + 1 : 0;
+            sum_ms += ms;
+            if (ms > max_ms) max_ms = ms;
+            if (++frames == 600) { // (every ~10 s: how the GPU copes)
+                char m[160];
+                snprintf(m, sizeof(m), "pictures: %u compressed (saving %u MB); GPU wait %u ms a frame on average, at most %u ms",
+                         (unsigned)g_packed_count, (unsigned)(g_packed_saved >> 20), (unsigned)(sum_ms / frames),
+                         (unsigned)max_ms);
+                plat_log(2, m);
+                frames = sum_ms = max_ms = 0;
+            }
+            if (slow >= PACK_SLOW_FRAMES) {
+                g_pack_off = 1;
+                char m[160];
+                snprintf(m, sizeof(m), "pictures: the GPU slowed down (%u ms a frame) with %u compressed: compression off, "
+                         "unpacking them", (unsigned)ms, (unsigned)g_packed_count);
+                plat_log(1, m);
+            }
+        }
+    }
+    if (g_pack_off) {
+        if (g_pack.busy) return;
+        for (uint32_t n = 0, done = 0; n < 256 && done < 4 && g_ntexs; n++) {
+            Tex* t = &g_texs[g_pack_cursor++ % g_ntexs];
+            if (t->used && t->packed && !unpack(t)) return; // (no memory now: later)
+            if (t->used && !t->packed && t->unpacks) done++;
+        }
+        return;
+    }
     if (g_pack.busy || g_gpu_lost || g_gpu_bytes < PACK_ABOVE || !g_ntexs) return;
     for (uint32_t n = 0; n < 256; n++) {
         uint32_t id = g_pack_cursor++ % g_ntexs;
@@ -821,8 +872,10 @@ static void pack_step(void) {
         if (!pack_thread_ok()) return;
         PackJob* j = &g_pack;
         calc_tex(&j->tex, t->tex.surface.width, t->tex.surface.height, GX2_SURFACE_FORMAT_UNORM_BC3,
-                 GX2_SURFACE_USE_TEXTURE, GX2_TILE_MODE_LINEAR_ALIGNED);
+                 GX2_SURFACE_USE_TEXTURE, GX2_TILE_MODE_TILED_1D_THIN1);
         if (j->tex.surface.imageSize >= t->tex.surface.imageSize) continue;
+        // (Only the layout bc3_offset knows.)
+        if (j->tex.surface.tileMode != GX2_TILE_MODE_TILED_1D_THIN1 || j->tex.surface.pitch % 8) continue;
         g_alloc_quiet = 1; // (no memory now: try again later)
         j->dst = (uint8_t*)gpu_alloc(j->tex.surface.imageSize, j->tex.surface.alignment);
         g_alloc_quiet = 0;
@@ -833,7 +886,7 @@ static void pack_step(void) {
         j->src = (const uint8_t*)t->tex.surface.image;
         j->src_pitch = t->tex.surface.pitch * 4;
         j->src_size = t->tex.surface.imageSize;
-        j->dst_pitch = j->tex.surface.pitch * 16;
+        j->dst_blocks = j->tex.surface.pitch;
         j->dst_size = j->tex.surface.imageSize;
         j->w = t->tex.surface.width;
         j->h = t->tex.surface.height;
