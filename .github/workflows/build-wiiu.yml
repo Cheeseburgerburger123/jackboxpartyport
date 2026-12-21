@@ -2,6 +2,11 @@ name: Build Wii U
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish flashplayeremu.wuhb as the release the Jackbox patcher downloads"
+        type: boolean
+        default: false
   push:
     branches: [main, ci, jackbox]
 
@@ -9,6 +14,8 @@ jobs:
   wiiu:
     runs-on: windows-latest
     timeout-minutes: 180
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -83,3 +90,19 @@ jobs:
             ruffle-wiiu/build-wiiu/flashplayeremu.elf
             ruffle-wiiu/build-wiiu/jackboxparty.elf
           retention-days: 30
+
+      # Only when asked (Run workflow > publish): the build the Jackbox patcher downloads onto SD cards, so it
+      # should be one that has been tested on a console. One copy is kept; version.txt says which build it is.
+      - name: Publish for the patcher
+        if: success() && github.event_name == 'workflow_dispatch' && inputs.publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $id = "${{ github.sha }}".Substring(0, 7) + " run #${{ github.run_number }}"
+          Set-Content -Encoding ascii -NoNewline -Path version.txt -Value $id
+          gh release delete flashplayeremu-latest --yes --cleanup-tag 2>$null
+          $global:LASTEXITCODE = 0
+          gh release create flashplayeremu-latest ruffle-wiiu/build-wiiu/flashplayeremu.wuhb version.txt `
+            --target "${{ github.sha }}" --title "Flashplayer Emu for Jackbox ($id)" `
+            --notes "Flashplayer Emu with this fork's networking and Jackbox fixes. Put flashplayeremu.wuhb in sd:/wiiu/apps/flashplayeremu/. The Jackbox patcher installs it for you."

@@ -4,6 +4,7 @@
 // SD card layout (sd:/wiiu/apps/flashplayeremu/):
 //   swf/*.swf            games (sd:/swf/*.swf is listed too)
 //   swf/<game>.swf.url   optional: the web address a sitelocked game expects (one line)
+//   autostart.txt        optional: a game folder under swf/ to start without the menu (hold B to get the menu)
 //   log.txt, shots/      written by the player
 //   autotest.txt         optional test script, same commands as the PC host plus
 //                        "<frame> movie <path>", "<frame> touch x y" and "<frame> quit"
@@ -27,6 +28,7 @@ void rw_call_on_stack(void (*fn)(void), void* stack_top); // stack_switch.S
 #include <coreinit/memdefaultheap.h>
 #include <coreinit/systeminfo.h>
 #include <sysapp/launch.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <unistd.h>
 #include "pads.h"
@@ -2305,6 +2307,54 @@ static void app_main(void) {
     }
 #endif
 
+    // ---- autostart.txt (written by the Jackbox patcher): the name of a game folder under swf/ to start
+    // straight away. Holding B while the app starts shows the menu instead; Minus in the game goes to the
+    // menu as usual.
+    {
+        char want[128] = "";
+        FILE* af = fopen(APP_DIR "/autostart.txt", "r");
+        if (af) {
+            if (!fgets(want, sizeof(want), af)) want[0] = 0;
+            fclose(af);
+        }
+        want[strcspn(want, "\r\n")] = 0;
+        int gi = -1;
+        if (want[0]) {
+            char key[160];
+            snprintf(key, sizeof(key), "/swf/%s/", want);
+            for (char* c = key; *c; c++) *c = (char)tolower((unsigned char)*c);
+            for (int i = 0; i < g_ngames && gi < 0; i++) {
+                char low[sizeof(g_games[i].path)];
+                snprintf(low, sizeof(low), "%s", g_games[i].path);
+                for (char* c = low; *c; c++) *c = (char)tolower((unsigned char)*c);
+                if (strstr(low, key)) gi = i;
+            }
+            if (gi < 0) logf_("autostart: no game folder swf/%s", want);
+        }
+        if (gi >= 0) {
+            // The GamePad needs a moment after VPADInit before it reports buttons.
+            uint32_t held = 0;
+            for (int i = 0; i < 10; i++) {
+                VPADStatus avs;
+                VPADReadError aerr;
+                VPADRead(VPAD_CHAN_0, &avs, 1, &aerr);
+                if (aerr == VPAD_READ_SUCCESS) {
+                    held = avs.hold;
+                    break;
+                }
+                OSSleepTicks(OSMillisecondsToTicks(16));
+            }
+            if (held & VPAD_BUTTON_B) {
+                logf_("autostart: B held, showing the menu");
+            } else {
+                logf_("autostart: %s", g_games[gi].path);
+                char apath[sizeof(g_games[gi].path)];
+                snprintf(apath, sizeof(apath), "%s", g_games[gi].path);
+                if (!run_game(apath, canvas)) goto app_exit;
+            }
+        }
+    }
+
     // ---- game pictures (only for games not seen before)
     int missing = 0;
     for (int i = 0; i < g_ngames; i++)
@@ -2325,6 +2375,7 @@ static void app_main(void) {
         music_resume(1.5f); // back in the menu: the music fades back in where it left off
     }
     music_stop();
+app_exit:
     free(canvas);
     logf_("exiting");
     gfx_gx2_set_overlay(NULL);
