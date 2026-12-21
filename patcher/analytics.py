@@ -7,7 +7,8 @@ options were ticked, which Advanced option was used, how long it took, and wheth
 problem (e.g. "ffmpeg missing"). Never file or folder names, your name, or anything from the game or SD card.
 
 The API secret below has to be in the code for this to work at all, so it isn't really secret: anyone could
-send made-up events with it. That only affects the stats.
+send made-up events with it. It would only affect the usage data I get in Google Analytics tho, so I guess it wouldn't be the end of the world.
+Stil, as tempting and funny as this would be for a quick laugh, please don't do that :).
 """
 
 import json
