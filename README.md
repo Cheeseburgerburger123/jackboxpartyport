@@ -9,7 +9,8 @@ This fork adds what the Jackbox Party Starter needs to run on the Wii U: interne
 | Quiplash 3 | Works, with room codes and phones. It can still glitch or crash near the end of a game (in the last round, Thriplash) when the console runs low on memory. A fix is being tested. |
 | Tee K.O. | Works. |
 | Trivia Murder Party 2 | Doesn't work, and probably never will: it loads far more than the Wii U's memory can hold. |
-
+| Fibbage 4 | Tested working up to the menu screen, not tested beyond there.
+| Drawful 2 | Runs but painfully slowly.
 Other Jackbox Party Packs built the same way (such as Party Pack 7) might work with the same changes, but they're untested. Standalone games such as Drawful 2 don't work. EDIT: Drawful 2 works but painfully slow.
 
 ### The easy way: the Jackbox patcher
