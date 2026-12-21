@@ -2,16 +2,18 @@
 
 This fork adds what the Jackbox Party Starter needs to run on the Wii U: internet connections (HTTPS and secure sockets, so room codes work and phones can join from jackbox.tv), faster H.264 video, and fixes for running out of memory.
 
-**You need your own copy of The Jackbox Party Starter, patched to run in Flash Player.** I can't share the game files, and there's no full guide yet. The steps below are the outline. An AI assistant (Claude, Codex, ...) can help with each one if you point it at this file.
+**You need your own copy of a Jackbox game (known working: Pack 7, Pack 9, Party Starter (recommended)), patched to run in Flash Player.** I can't share the game files, and there's no full guide yet. The steps below are the outline. An AI assistant (Claude, Codex, ...) can help with each one if you point it at this file.
 
 | Game | Status |
 | --- | --- |
 | Quiplash 3 | Works, with room codes and phones. It can still glitch or crash near the end of a game (in the last round, Thriplash) when the console runs low on memory. A fix is being tested. |
 | Tee K.O. | Works. |
 | Trivia Murder Party 2 | Doesn't work, and probably never will: it loads far more than the Wii U's memory can hold. |
-| Fibbage 4 | Tested working up to the menu screen, not tested beyond there.
-| Drawful 2 | Runs but painfully slowly.
-Other Jackbox Party Packs built the same way (such as Party Pack 7) might work with the same changes, but they're untested. Standalone games such as Drawful 2 don't work. EDIT: Drawful 2 works but painfully slow.
+| Fibbage 4 | Tested working up to the menu screen, not tested beyond there. |
+| Drawful 2 | Runs but painfully slowly. |
+
+Other Jackbox Party Packs built the same way (such as Party Pack 8) might work with the same changes, but they're untested. 
+Trivia Murder Party 3 does not work and never will work (with this project at least) because it's engine is fundamentally very very different.
 
 ### The easy way: the Jackbox patcher
 
