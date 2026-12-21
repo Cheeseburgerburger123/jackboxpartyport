@@ -12,6 +12,38 @@ The game install is only read; everything is written to a new folder.
 (no art, sounds, videos, fonts or Jackbox code): everything game-related is read from your copy while
 patching and only written to your own computer or SD card. Please don't share patched games.
 
+## Compatibility
+
+**Computers the patcher runs on**
+
+| | Status |
+| --- | --- |
+| macOS (Intel and Apple Silicon) | Tested. Has a double-click launcher and installs what it needs for you. |
+| Linux | Works (developed and tested there). Run it from a terminal; install the tools yourself (below). |
+| Windows | Should work, but untested. Run it from Command Prompt; install the tools yourself (below). |
+
+**Which copy of the game**
+
+The patcher needs the game's own files: its loader SWF (e.g. `TJPPLoader.swf`), the `games/` folder, the
+FMOD `.bank` sound files and the CRIWARE `.usm` videos. It tells you straight away if it can't find a loader.
+
+| Copy | Status |
+| --- | --- |
+| Mac (Steam) | Tested. Give it the `.app` or the folder holding it. |
+| Windows (Steam) | Untested, but it has the same game files as the Mac copy, so it should work. |
+| Linux / SteamOS (Steam) | Unknown. Steam's "SteamOS + Linux" versions run on most distros, but nobody has checked whether they contain the files above. If not, get the Windows version instead: in Steam, the game's Properties > Compatibility > "Force the use of a specific Steam Play compatibility tool" > pick a Proton version. |
+
+To find the game's folder in Steam: right-click the game > Manage > Browse local files.
+
+**Games on the Wii U**
+
+| Game | Status |
+| --- | --- |
+| The Jackbox Party Starter (`TJSPLoader`) | Tested. Quiplash 3 and Tee K.O. work; Trivia Murder Party 2 doesn't fit in the Wii U's memory. |
+| The Jackbox Party Pack 9 (`TJPPLoader`) | Tested: the menu, music and room codes work. |
+| Drawful 2 (`Drawful2`) | Runs, but very slowly. Turn off "Patch FMOD": it barely uses FMOD. |
+| Other Party Packs, Quiplash, Fibbage | Untested. The patcher accepts them; whether they run on the Wii U is unknown. |
+
 ## Setting up (once, on a Mac)
 
 The easy way: open the patcher (double-click `Jackbox Patcher.command`). If anything it needs is missing, it
@@ -33,6 +65,32 @@ By hand:
    ```
 
 FFDec (the Flash decompiler) is downloaded by the patcher the first time it runs.
+
+## Setting up on Windows or Linux
+
+1. **Python 3.8 or newer.**
+   - Windows: from [python.org](https://www.python.org/downloads/). In the installer, tick
+     "Add python.exe to PATH".
+   - Linux: usually already there. The window also needs Tk: `sudo apt install python3-tk` (Debian/Ubuntu),
+     `python3-tkinter` (Fedora) or `tk` (Arch).
+2. **ffmpeg.**
+   - Windows: `winget install Gyan.FFmpeg` in Command Prompt.
+   - Linux: `sudo apt install ffmpeg`, or your distro's package.
+3. **vgmstream.** Download `vgmstream-win64.zip` or `vgmstream-linux-cli.zip` from
+   [its releases](https://github.com/vgmstream/vgmstream/releases), unzip it, and put the folder on your PATH
+   (on Linux, copying `vgmstream-cli` into `~/.local/bin` is enough).
+4. **Java:** Eclipse Temurin from [adoptium.net](https://adoptium.net), or on Linux `sudo apt install default-jre`.
+5. **WannaCRI:** `py -m pip install --user wannacri` on Windows, `python3 -m pip install --user wannacri` on
+   Linux. If a newer distro refuses with "externally-managed-environment", add `--break-system-packages`,
+   or install it in a venv and run the patcher with that venv's Python.
+
+Then open a new terminal (so it sees the new PATH), go to this folder and run `py jackbox_patcher.py`
+(Windows) or `python3 jackbox_patcher.py` (Linux) with nothing after it to get the window. On Windows,
+double-clicking `jackbox_patcher.py` usually works too. The window checks for these tools when it opens and
+lists anything still missing (Advanced options > Install prerequisites checks again).
+
+On Linux, the SD card is found under `/media`, `/run/media` or `/mnt` once it's mounted. On Windows, it's
+found by drive letter. Either way, it needs a `wiiu` folder at the top.
 
 ## Running it
 
