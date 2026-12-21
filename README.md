@@ -1,3 +1,75 @@
+# Jackbox on the Wii U (this fork)
+
+This fork adds what the Jackbox Party Starter needs to run on the Wii U: internet connections (HTTPS and secure sockets, so room codes work and phones can join from jackbox.tv), faster H.264 video, and fixes for running out of memory.
+
+**You need your own copy of The Jackbox Party Starter, patched to run in Flash Player.** I can't share the game files, and there's no full guide yet. The steps below are the outline. An AI assistant (Claude, Codex, ...) can help with each one if you point it at this file.
+
+| Game | Status |
+| --- | --- |
+| Quiplash 3 | Works, with room codes and phones. It can still glitch or crash near the end of a game (in the last round, Thriplash) when the console runs low on memory. A fix is being tested. |
+| Tee K.O. | Works. |
+| Trivia Murder Party 2 | Doesn't work, and probably never will: it loads far more than the Wii U's memory can hold. |
+
+Other Jackbox Party Packs built the same way (such as Party Pack 7) might work with the same changes, but they're untested. Standalone games such as Drawful 2 don't work. EDIT: Drawful 2 works but painfully slow.
+
+### The easy way: the Jackbox patcher
+
+The **[Jackbox patcher](https://github.com/Cheeseburgerburger123/jackboxpartyport/tree/jackbox/patcher)** does steps 1 to 3 for you, on a Mac (Windows isn't set up yet). Point it at your copy of the game and your Wii U's SD card. It converts the sounds and videos, patches the loader and configs, puts the right Flashplayer Emu build on the card, and can make it start the game straight away. Its [README](https://github.com/Cheeseburgerburger123/jackboxpartyport/blob/jackbox/patcher/README.md) says how to get it running. It includes no game files: it only reads your own copy.
+
+The steps below are what it does, if you'd rather do them by hand.
+
+### 1. Download the right build
+
+Use this fork's build, not the original Flashplayer Emu: the original has no internet support.
+
+1. Download `flashplayeremu.wuhb` from the **[Flashplayer Emu for Jackbox](https://github.com/Cheeseburgerburger123/jackboxpartyport/releases/tag/flashplayeremu-latest)** release (on the Releases page).
+2. Copy it to `sd:/wiiu/apps/` on your SD card.
+
+For the very latest, untested changes: the **Actions** tab, the latest successful **Build Wii U** run, **flashplayeremu-wiiu** at the bottom of the page (you need to be signed in to GitHub to download it).
+
+### 2. Patch the game files (on a computer)
+
+The PC version plays its sound with FMOD and its videos with CRIWARE, and Flash Player can't play either of those. So:
+
+- **Audio:**
+  - Extract the sounds from the FMOD `.bank` files and convert them to MP3.
+  - Make an `fmod-index.json` that maps each sound's name to its MP3 file. It's built from the names of the extracted files; you don't need to play the game to make it.
+- **Video:** convert the CRIWARE `.usm` videos to `.flv` with H.264 video. Shrink them to 640×360, because full-size video is too slow on the Wii U.
+- **Config files:** edit every `jbg.config.jet`: the main one, plus the one in each game's folder.
+  - Set `env` to `air`.
+  - Set `swfRoot`.
+  - Change the video and audio file extensions to `.flv` and `.mp3`.
+  - Set `"debug":"false"`. With debug on, loading is so slow that the game gets stopped.
+- **Loader:** `TJSPLoader.swf` needs two changes, made with FFDec (JPEXS Free Flash Decompiler):
+  - a fix to how it builds file addresses (`getUrl`);
+  - a stand-in for FMOD's `AudioEvent` that plays the MP3s using `fmod-index.json`.
+- **Missing file:** copy `games/quiplash3/content/Quiplash3SafetyQuips.jet` into `games/quiplash3/content/en/` too. Quiplash 3 looks for it there.
+
+### 3. Copy the game to the SD card
+
+Make a **folder** named after the loader, `sd:/wiiu/apps/flashplayeremu/swf/TJSPLoader/`. Put `TJSPLoader.swf` and all the other game files inside it. The folder must be called `TJSPLoader`, not `TJSPLoader.swf`. For another pack, name the folder after that pack's loader SWF.
+
+### 4. Play
+
+1. Make sure the Wii U is online and its date and time are correct. The secure connection to Jackbox's servers fails if the clock is wrong.
+2. Open **Flashplayer Emu** and pick **TJSPLoader**.
+3. If it gets stuck taking pictures of the games for the menu, restart the app.
+
+Controls in Jackbox (the app's normal controls, listed further down):
+
+| Input | Does |
+| --- | --- |
+| D-pad | Move through menus |
+| Plus | Select (Enter) |
+| GamePad touch screen | Click |
+| Minus | Back to the game list |
+
+If something goes wrong, the app writes a log to `sd:/wiiu/apps/flashplayeremu/log.txt`, which is overwritten each time you start it.
+
+There's also a version that boots straight into Jackbox from its own Wii U menu tile, and one that installs like a normal game with its own boot screen and sound. They aren't released, because they use Jackbox's artwork and need your console's own key to install.
+
+---
+
 <p align="center">
   <img src="docs/banner.png" alt="Flashplayer Emu logo" width="720">
 </p>
@@ -22,7 +94,7 @@ Flashplayer Emu plays Adobe Flash games (`.swf`) natively on the Wii U, with no 
 
 Other known limits:
 
-- Games can't go online: there are no network connections or sockets, so online features and games that download their content won't work.
+- Online play: the original Flashplayer Emu has no network connections. This fork adds HTTPS requests and sockets, but many old Flash games' servers have shut down, so their online features still won't work.
 - Camera and microphone aren't supported.
 - Some less common parts of Flash are still missing or incomplete, such as per-element text rotation (right-to-left text is basic, and Arabic letters only join with a game's own embedded font), cube texture mipmaps, and Stage3D textures that only carry PVRTC or ETC data.
 - Some Pixel Bender shaders don't draw correctly yet.
