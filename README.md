@@ -23,10 +23,10 @@ The steps below are what it does, if you'd rather do them by hand.
 
 ### 1. Download the right build
 
-Use this fork's build, not the original Flashplayer Emu: the original has no internet support.
+Use this fork's build, not the original Flashplayer Emu: the original has no internet support and does not support some key Jackbox engine requirements that this one does. The one in here is also very optimised specifically for Jackbox and has GamePad support.
 
 1. Download `flashplayeremu.wuhb` from the **[Flashplayer Emu for Jackbox](https://github.com/Cheeseburgerburger123/jackboxpartyport/releases/tag/flashplayeremu-latest)** release (on the Releases page).
-2. Copy it to `sd:/wiiu/apps/` on your SD card.
+2. Copy it to `sd:/wiiu/apps/` on your SD card, inside it's own folder.
 
 For the very latest, untested changes: the **Actions** tab, the latest successful **Build Wii U** run, **flashplayeremu-wiiu** at the bottom of the page (you need to be signed in to GitHub to download it).
 
@@ -43,10 +43,10 @@ The PC version plays its sound with FMOD and its videos with CRIWARE, and Flash 
   - Set `swfRoot`.
   - Change the video and audio file extensions to `.flv` and `.mp3`.
   - Set `"debug":"false"`. With debug on, loading is so slow that the game gets stopped.
-- **Loader:** `TJSPLoader.swf` needs two changes, made with FFDec (JPEXS Free Flash Decompiler):
+- **Loader:** `TJSPLoader.swf` needs two changes, made with FFDec (JPEXS Free Flash Decompiler, recommended), Adobe Flash Professional CC 2016, or Adobe Animate:
   - a fix to how it builds file addresses (`getUrl`);
   - a stand-in for FMOD's `AudioEvent` that plays the MP3s using `fmod-index.json`.
-- **Missing file:** copy `games/quiplash3/content/Quiplash3SafetyQuips.jet` into `games/quiplash3/content/en/` too. Quiplash 3 looks for it there.
+- **Missing file:** copy `games/quiplash3/content/Quiplash3SafetyQuips.jet` into `games/quiplash3/content/en/` too. Quiplash 3 looks for it there when not running in the Jackbox client and for some reason, using a safety quip in quiplash 3 without it will crash the game.
 
 ### 3. Copy the game to the SD card
 
@@ -63,13 +63,16 @@ Controls in Jackbox (the app's normal controls, listed further down):
 | Input | Does |
 | --- | --- |
 | D-pad | Move through menus |
-| Plus | Select (Enter) |
+| Plus or A | Select (Enter) |
+| B | ESC |
 | GamePad touch screen | Click |
-| Minus | Back to the game list |
+| Minus | Back to the flashplayeremu UI |
 
-If something goes wrong, the app writes a log to `sd:/wiiu/apps/flashplayeremu/log.txt`, which is overwritten each time you start it.
+If something goes wrong, the app writes a log to `sd:/wiiu/apps/flashplayeremu/log.txt`, which is overwritten each time you start it, so make sure to grab the log first before restarting if you're gonna submit an issue.
 
 There's also a version that boots straight into Jackbox from its own Wii U menu tile, and one that installs like a normal game with its own boot screen and sound. They aren't released, because they use Jackbox's artwork and need your console's own key to install.
+
+NOTE: This project used a lot of Claude code. Could it have been done by hand? Maybe. By me, with my schedule? nope lmao.
 
 ---
 
