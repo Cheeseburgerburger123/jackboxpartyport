@@ -1,0 +1,888 @@
+{
+ "overrides": {
+  "LOADER/MUSIC/LoaderBkgLoop": {
+   "file": "fmod/Loader_Music/RestaurantLoop1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "PAUSE/SFX/ConfirmNo": {
+   "file": "fmod/PAUSE/PAUSE_ExitNo.mp3",
+   "loop": false,
+   "music": false
+  },
+  "PAUSE/SFX/ConfirmYes": {
+   "file": "fmod/PAUSE/PAUSE_ExitYes.mp3",
+   "loop": false,
+   "music": false
+  },
+  "PAUSE/SFX/MenuOff": {
+   "file": "fmod/PAUSE/SETTINGS_Offscreen.mp3",
+   "loop": false,
+   "music": false
+  },
+  "PAUSE/SFX/MenuOn": {
+   "file": "fmod/PAUSE/PAUSE_ON_New.mp3",
+   "loop": false,
+   "music": false
+  },
+  "PAUSE/SFX/MenuScroll": {
+   "file": "fmod/PAUSE/SETTINGS_Scroll.mp3",
+   "loop": false,
+   "music": false
+  },
+  "PAUSE/SFX/MenuSelect": {
+   "file": "fmod/PAUSE/SETTINGS_Select.mp3",
+   "loop": false,
+   "music": false
+  },
+  "PICKER/MUSIC/Quiplash3Picker": {
+   "file": "fmod/Picker_Music/Q3_PickerMusicTJSP.mp3",
+   "loop": true,
+   "music": true
+  },
+  "PICKER/MUSIC/TEEKOPicker": {
+   "file": "fmod/Picker_Music/mus_theme.mp3",
+   "loop": true,
+   "music": true
+  },
+  "PICKER/MUSIC/TMP2Picker": {
+   "file": "fmod/Picker_Music/TMP2_PickerMusicTJSP.mp3",
+   "loop": true,
+   "music": true
+  },
+  "PICKER/SFX/HowToScroll": {
+   "file": "fmod/Picker_SFX/PICKER_Scroll_PP7.mp3",
+   "loop": false,
+   "music": false
+  },
+  "PICKER/SFX/MenuItemAppear": {
+   "file": "fmod/Picker_SFX/PICKER_GameChoiceON_PP7.mp3",
+   "loop": false,
+   "music": false
+  },
+  "PICKER/SFX/MenuItemScroll": {
+   "file": "fmod/Picker_SFX/PICKER_Scroll_PP7.mp3",
+   "loop": false,
+   "music": false
+  },
+  "PICKER/SFX/ParentControlOnOff": {
+   "file": "fmod/Picker_SFX/SETTINGS_ButtonOnOff.mp3",
+   "loop": false,
+   "music": false
+  },
+  "PICKER/SFX/SelectOption": {
+   "file": "fmod/Picker_SFX/SETTINGS_Select.mp3",
+   "loop": false,
+   "music": false
+  },
+  "awshirt|MUSIC/Lobby": {
+   "file": "fmod/TeeKOMusic/mus_background_loop.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|HOST/en/Accessibility/A": {
+   "file": "fmod/Quiplash3HOST/A1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/B": {
+   "file": "fmod/Quiplash3HOST/B1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/C": {
+   "file": "fmod/Quiplash3HOST/C1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/D": {
+   "file": "fmod/Quiplash3HOST/D1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/E": {
+   "file": "fmod/Quiplash3HOST/E1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/F": {
+   "file": "fmod/Quiplash3HOST/F1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/G": {
+   "file": "fmod/Quiplash3HOST/G1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/H": {
+   "file": "fmod/Quiplash3HOST/H1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/I": {
+   "file": "fmod/Quiplash3HOST/I1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/J": {
+   "file": "fmod/Quiplash3HOST/J1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/K": {
+   "file": "fmod/Quiplash3HOST/K1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/L": {
+   "file": "fmod/Quiplash3HOST/L1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/M": {
+   "file": "fmod/Quiplash3HOST/M1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/N": {
+   "file": "fmod/Quiplash3HOST/N1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/O": {
+   "file": "fmod/Quiplash3HOST/O1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/P": {
+   "file": "fmod/Quiplash3HOST/P1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/Q": {
+   "file": "fmod/Quiplash3HOST/Q1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/R": {
+   "file": "fmod/Quiplash3HOST/R1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/S": {
+   "file": "fmod/Quiplash3HOST/S1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/T": {
+   "file": "fmod/Quiplash3HOST/T1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/U": {
+   "file": "fmod/Quiplash3HOST/U1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/V": {
+   "file": "fmod/Quiplash3HOST/V1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/W": {
+   "file": "fmod/Quiplash3HOST/W1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/X": {
+   "file": "fmod/Quiplash3HOST/X1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/Y": {
+   "file": "fmod/Quiplash3HOST/Y1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|HOST/en/Accessibility/Z": {
+   "file": "fmod/Quiplash3HOST/Z1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|MUSIC/BkgLoop1": {
+   "file": "fmod/Quiplash3MUSIC/Q3_Background2 Mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/FinalWinnerMoment": {
+   "file": "fmod/Quiplash3MUSIC/Q3_FInalScoresMomentMix1.mp3",
+   "loop": false,
+   "music": true
+  },
+  "quiplash3|MUSIC/Lobby": {
+   "file": "fmod/Quiplash3MUSIC/Q3LobbyIdea1Mix1_-17LUFS.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/Round1Bumper": {
+   "file": "fmod/Quiplash3MUSIC/Q3_Round1IntroMix1.mp3",
+   "loop": false,
+   "music": true
+  },
+  "quiplash3|MUSIC/Round2Bumper": {
+   "file": "fmod/Quiplash3MUSIC/Q3_Round2IntroMix1.mp3",
+   "loop": false,
+   "music": true
+  },
+  "quiplash3|MUSIC/Round3Bumper": {
+   "file": "fmod/Quiplash3MUSIC/Q3_FinalRoundIntroMix1.mp3",
+   "loop": false,
+   "music": true
+  },
+  "quiplash3|MUSIC/Scoreboard": {
+   "file": "fmod/Quiplash3MUSIC/Q3Scoreboard3Mix1_160_G.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD1_Loop1": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote1Loop1Mix3.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD1_Loop2": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote1Loop2Mix3.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD1_Loop3": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote1Loop3Mix3.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD1_Loop4": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote1Loop4Mix3.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD1_Loop5": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote1Loop5Mix3.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD1_Loop6": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote1Loop6Mix3.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD1_Loop7": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote1Loop7Mix3.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD1_Loop8": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote1Loop8Mix3.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD2_Loop1": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote2Loop1_mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD2_Loop2": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote2Loop2_mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD2_Loop3": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote2Loop3_mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD2_Loop4": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote2Loop4_mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD2_Loop5": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote2Loop5_mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD2_Loop6": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote2Loop6_mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD2_Loop7": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote2Loop7_mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD2_Loop8": {
+   "file": "fmod/Quiplash3MUSIC/Q3Vote2Loop8_mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD3_Loop1": {
+   "file": "fmod/Quiplash3MUSIC/Q3FinalVoteLoop1mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD3_Loop2": {
+   "file": "fmod/Quiplash3MUSIC/Q3FinalVoteLoop2mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD3_Loop3": {
+   "file": "fmod/Quiplash3MUSIC/Q3FinalVoteLoop3mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD3_Loop4": {
+   "file": "fmod/Quiplash3MUSIC/Q3FinalVoteLoop4mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD3_Loop5": {
+   "file": "fmod/Quiplash3MUSIC/Q3FinalVoteLoop1mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD3_Loop6": {
+   "file": "fmod/Quiplash3MUSIC/Q3FinalVoteLoop2mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD3_Loop7": {
+   "file": "fmod/Quiplash3MUSIC/Q3FinalVoteLoop3mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/VoteToScoreRD3_Loop8": {
+   "file": "fmod/Quiplash3MUSIC/Q3FinalVoteLoop4mix1.mp3",
+   "loop": true,
+   "music": true
+  },
+  "quiplash3|MUSIC/en/Credits": {
+   "file": "fmod/Quiplash3MUSIC/Q3_CreditsSongMix3_120.mp3",
+   "loop": false,
+   "music": true
+  },
+  "quiplash3|SFX/BalloonsAway": {
+   "file": "fmod/Quiplash3SFX/Q3_BalloonsAAway.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/HurryUp": {
+   "file": "fmod/Quiplash3SFX/Q3_TimerWarning.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/IntroPointsBasedTextON": {
+   "file": "fmod/Quiplash3SFX/Q3_PointsBasedTextON.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/Lobby/LOBBY_AvatarJoin": {
+   "file": "fmod/Quiplash3SFX/Q3_LOBBYAvatarON.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/Lobby/LOBBY_ChangeAvatar": {
+   "file": "fmod/Quiplash3SFX/Q3_SwitchAvatar.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/Lobby/LOBBY_RoomCodeHide": {
+   "file": "fmod/Quiplash3SFX/Q3_RoomCodeHide.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/Menu/MENU_PressSettingsBack": {
+   "file": "fmod/Quiplash3SFX/Q3_MENUSettingsBackPress.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/PlayerVoteEntered": {
+   "file": "fmod/Quiplash3SFX/Q3_PlayerVoteEnter1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_blue": {
+   "file": "fmod/Quiplash3SFX/BLUEeat1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_cactus": {
+   "file": "fmod/Quiplash3SFX/Avatar_CactusEatScore1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_coffin": {
+   "file": "fmod/Quiplash3SFX/Q2COFFINeat1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_green": {
+   "file": "fmod/Quiplash3SFX/GREENeat1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_kitten": {
+   "file": "fmod/Quiplash3SFX/Q2KITTENeat1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_moon": {
+   "file": "fmod/Quiplash3SFX/Avatar_MoonEatScore1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_orange": {
+   "file": "fmod/Quiplash3SFX/ORANGEeat1LOUDER.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_pink": {
+   "file": "fmod/Quiplash3SFX/PINKeat2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_poop": {
+   "file": "fmod/Quiplash3SFX/Avatar_PoopEatScore1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_purple": {
+   "file": "fmod/Quiplash3SFX/PURPLEeat2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_red": {
+   "file": "fmod/Quiplash3SFX/REDeat1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_star": {
+   "file": "fmod/Quiplash3SFX/Q2STAReat1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_teal": {
+   "file": "fmod/Quiplash3SFX/TEALeat1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_tear": {
+   "file": "fmod/Quiplash3SFX/Avatar_TearEatScore1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_triclops": {
+   "file": "fmod/Quiplash3SFX/Q2TRICLOPSeat1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/EatScore_yellow": {
+   "file": "fmod/Quiplash3SFX/YELLOWeat1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_blue": {
+   "file": "fmod/Quiplash3SFX/BLUEHappy1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_cactus": {
+   "file": "fmod/Quiplash3SFX/Avatar_CactusHappy1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_coffin": {
+   "file": "fmod/Quiplash3SFX/Q2COFFINhappy1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_green": {
+   "file": "fmod/Quiplash3SFX/GREENWin1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_kitten": {
+   "file": "fmod/Quiplash3SFX/Q2KITTENhappy1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_moon": {
+   "file": "fmod/Quiplash3SFX/Avatar_MoonHappy1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_orange": {
+   "file": "fmod/Quiplash3SFX/ORANGEwin1LOUDER.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_pink": {
+   "file": "fmod/Quiplash3SFX/PINKwin2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_poop": {
+   "file": "fmod/Quiplash3SFX/Avatar_PoopHappy1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_purple": {
+   "file": "fmod/Quiplash3SFX/PURPLEwin2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_red": {
+   "file": "fmod/Quiplash3SFX/REDwin1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_star": {
+   "file": "fmod/Quiplash3SFX/Q2STARhappy1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_teal": {
+   "file": "fmod/Quiplash3SFX/TEALwin1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_tear": {
+   "file": "fmod/Quiplash3SFX/Avatar_TearHappy1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_triclops": {
+   "file": "fmod/Quiplash3SFX/Q2TRICLOPShappy1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Happy_yellow": {
+   "file": "fmod/Quiplash3SFX/YELLOWwin1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_blue": {
+   "file": "fmod/Quiplash3SFX/BLUELost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_cactus": {
+   "file": "fmod/Quiplash3SFX/Avatar_CactusLost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_coffin": {
+   "file": "fmod/Quiplash3SFX/Q2COFFINlost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_green": {
+   "file": "fmod/Quiplash3SFX/GREENlost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_kitten": {
+   "file": "fmod/Quiplash3SFX/Q2KITTENlost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_moon": {
+   "file": "fmod/Quiplash3SFX/Avatar_MoonLost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_orange": {
+   "file": "fmod/Quiplash3SFX/ORANGElost1LOUDER.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_pink": {
+   "file": "fmod/Quiplash3SFX/PINKlost2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_poop": {
+   "file": "fmod/Quiplash3SFX/Avatar_PoopLost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_purple": {
+   "file": "fmod/Quiplash3SFX/PURPLElost2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_red": {
+   "file": "fmod/Quiplash3SFX/REDlost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_star": {
+   "file": "fmod/Quiplash3SFX/Q2STARlost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_teal": {
+   "file": "fmod/Quiplash3SFX/TEALlost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_tear": {
+   "file": "fmod/Quiplash3SFX/Avatar_TearLost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_triclops": {
+   "file": "fmod/Quiplash3SFX/Q2TRICLOPSlost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Lost_yellow": {
+   "file": "fmod/Quiplash3SFX/YELLOWlost1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_blue": {
+   "file": "fmod/Quiplash3SFX/BLUEQuiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_cactus": {
+   "file": "fmod/Quiplash3SFX/Avatar_CactusQuiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_coffin": {
+   "file": "fmod/Quiplash3SFX/Q2COFFINquiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_green": {
+   "file": "fmod/Quiplash3SFX/GREENQuiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_kitten": {
+   "file": "fmod/Quiplash3SFX/Q2KITTENquiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_moon": {
+   "file": "fmod/Quiplash3SFX/Avatar_MoonQuiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_orange": {
+   "file": "fmod/Quiplash3SFX/ORANGEQuiplash1LOUDER.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_pink": {
+   "file": "fmod/Quiplash3SFX/PINKquiplash2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_poop": {
+   "file": "fmod/Quiplash3SFX/Avatar_PoopQuiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_purple": {
+   "file": "fmod/Quiplash3SFX/PURPLEquiplash2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_red": {
+   "file": "fmod/Quiplash3SFX/REDquiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_star": {
+   "file": "fmod/Quiplash3SFX/Q2STARquiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_teal": {
+   "file": "fmod/Quiplash3SFX/TEALquiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_tear": {
+   "file": "fmod/Quiplash3SFX/Avatar_TearQuiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_triclops": {
+   "file": "fmod/Quiplash3SFX/Q2TRICLOPSquiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Quiplash_yellow": {
+   "file": "fmod/Quiplash3SFX/YELLOWquiplash1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_blue": {
+   "file": "fmod/Quiplash3SFX/BLUEReady1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_cactus": {
+   "file": "fmod/Quiplash3SFX/Avatar_CactusReady1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_coffin": {
+   "file": "fmod/Quiplash3SFX/Q2COFFINready1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_green": {
+   "file": "fmod/Quiplash3SFX/GREENReady1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_kitten": {
+   "file": "fmod/Quiplash3SFX/Q2KITTENready1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_moon": {
+   "file": "fmod/Quiplash3SFX/Avatar_MoonReady1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_orange": {
+   "file": "fmod/Quiplash3SFX/ORANGEready1LOUDER.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_pink": {
+   "file": "fmod/Quiplash3SFX/PINKready2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_poop": {
+   "file": "fmod/Quiplash3SFX/Avatar_PoopReady1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_purple": {
+   "file": "fmod/Quiplash3SFX/PURPLEready2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_red": {
+   "file": "fmod/Quiplash3SFX/REDready1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_star": {
+   "file": "fmod/Quiplash3SFX/Q2STARready1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_teal": {
+   "file": "fmod/Quiplash3SFX/TEALready1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_tear": {
+   "file": "fmod/Quiplash3SFX/Avatar_TearReady1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_triclops": {
+   "file": "fmod/Quiplash3SFX/Q2TRICLOPSready1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/QuipReactions/Ready_yellow": {
+   "file": "fmod/Quiplash3SFX/YELLOWready1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/R3QuipBalloon1Line1": {
+   "file": "fmod/Quiplash3SFX/Q3_Balloon1Line1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/R3QuipBalloon1Line2": {
+   "file": "fmod/Quiplash3SFX/Q3_Balloon1Line2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/R3QuipBalloon1Line3": {
+   "file": "fmod/Quiplash3SFX/Q3_Balloon1Line3.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/R3QuipBalloon2Line1": {
+   "file": "fmod/Quiplash3SFX/Q3_Balloon2Line1.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/R3QuipBalloon2Line2": {
+   "file": "fmod/Quiplash3SFX/Q3_Balloon2Line2.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/R3QuipBalloon2Line3": {
+   "file": "fmod/Quiplash3SFX/Q3_Balloon2Line3.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/ScoreboardSinglePlayerON": {
+   "file": "fmod/Quiplash3SFX/ScoreboardPlayerONsingle.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/Settings/SETTINGS_ButtonOFF": {
+   "file": "fmod/Quiplash3SFX/SETTINGS_ButtonOnOff.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/Settings/SETTINGS_VolumeHost": {
+   "file": "fmod/Quiplash3SFX/SETTINGS_VolumeChange.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/Settings/SETTINGS_VolumeMain": {
+   "file": "fmod/Quiplash3SFX/SETTINGS_VolumeChange.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/Settings/SETTINGS_VolumeMusic": {
+   "file": "fmod/Quiplash3SFX/SETTINGS_VolumeChange.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/Settings/SETTINGS_VolumeSfx": {
+   "file": "fmod/Quiplash3SFX/SETTINGS_VolumeChange.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/TimeUp": {
+   "file": "fmod/Quiplash3SFX/Q3_TimesUp.mp3",
+   "loop": false,
+   "music": false
+  },
+  "quiplash3|SFX/Transition_WriteToReveal": {
+   "file": "fmod/Quiplash3SFX/Q3_WriteTransition2.mp3",
+   "loop": false,
+   "music": false
+  }
+ },
+ "volumes": {
+  "music": 0.6,
+  "sfx": 1.0
+ }
+}

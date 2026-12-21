@@ -9,6 +9,7 @@ on:
         default: false
   push:
     branches: [main, ci, jackbox]
+    paths-ignore: ["patcher/**"]  # the Jackbox patcher runs on a computer; nothing to build
 
 jobs:
   wiiu:
