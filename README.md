@@ -34,7 +34,7 @@ For the very latest, untested changes: the **Actions** tab, the latest successfu
 
 ### 2. Patch the game files (on a computer)
 
-The PC version plays its sound with FMOD and its videos with CRIWARE, and Flash Player can't play either of those. So:
+The PC version plays its sound with FMOD and its videos with CRIWARE. Why they license FMOD when CriWare can do audio on its own is beyond me. Either way Flash Player/Ruffle can't play either of those. I could find a way to implement it, but doing so would be illegal because you need the Wii U CriWare/FMOD Packages which is Nintendo software. But you aren't really missing out on much, it only takes longer during the first time setup where you have to wait for them all to convert. So:
 
 - **Audio:**
   - Extract the sounds from the FMOD `.bank` files and convert them to MP3.
@@ -75,6 +75,8 @@ If something goes wrong, the app writes a log to `sd:/wiiu/apps/flashplayeremu/l
 There's also a version that boots straight into Jackbox from its own Wii U menu tile, and one that installs like a normal game with its own boot screen and sound. They aren't released, because they use Jackbox's artwork and need your console's own key to install.
 
 NOTE: This project used a lot of Claude code. Could it have been done by hand? Maybe. By me, with my schedule? nope lmao.
+
+DISCLAIMER: THIS PROJECT IS NOT AFFILIATED WITH NINTENDO, JACKBOX GAMES, JELLYVISION, ADOBE, FMOD, OR CRI MIDDLEWARE.
 
 #Running it in Ruffle on PC/Mac
 A Mac version of the custom Ruffle patch exists. Will upload here in the future.
