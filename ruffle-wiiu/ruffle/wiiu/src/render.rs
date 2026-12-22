@@ -1144,10 +1144,13 @@ impl CommandHandler for HostRenderer {
             }
         };
         let previous = self.blend_stack.last().copied().unwrap_or(BlendMode::Normal);
-        // On a picture with see-through parts (not the screen) the blender's multiply, lighten and darken lose
-        // what's drawn over nothing.
-        let needs_backdrop = matches!(mode, BlendMode::Difference | BlendMode::Overlay | BlendMode::HardLight)
-            || (self.target_id != 0 && matches!(mode, BlendMode::Multiply | BlendMode::Lighten | BlendMode::Darken));
+        // On a picture with see-through parts (not the screen) the blender's multiply and lighten lose what's drawn
+        // over nothing. Its darken takes the layer's own see-through parts for black, on the screen as well (the
+        // paper behind Drawful 2's lobby was gone).
+        let needs_backdrop = matches!(
+            mode,
+            BlendMode::Difference | BlendMode::Overlay | BlendMode::HardLight | BlendMode::Darken
+        ) || (self.target_id != 0 && matches!(mode, BlendMode::Multiply | BlendMode::Lighten));
         let one_draw = commands.commands.len() == 1
             && matches!(commands.commands[0], Command::RenderBitmap { .. } | Command::RenderShape { .. });
         // A mode applies to the group as a whole, so several things go through a layer. One thing on its own
