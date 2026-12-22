@@ -226,6 +226,17 @@ impl<'gc> ArrayStorage<'gc> {
         }
     }
 
+    /// Whether some elements may be holes (a sparse array isn't looked through).
+    pub fn may_have_holes(&self) -> bool {
+        match &self {
+            ArrayStorage::Dense {
+                storage,
+                occupied_count,
+            } => *occupied_count < storage.len(),
+            ArrayStorage::Sparse { .. } => true,
+        }
+    }
+
     /// Set the length of the array.
     pub fn set_length(&mut self, size: usize) {
         match self {
@@ -860,6 +871,38 @@ mod tests {
 
         storage.push(Value::Null);
         assert_occupied_count!(storage, 4);
+    }
+
+    #[test]
+    fn test_may_have_holes() {
+        let mut storage = ArrayStorage::from_storage(vec![
+            Some(Value::Null),
+            Some(Value::Undefined),
+            Some(Value::Integer(5)),
+        ]);
+        assert!(!storage.may_have_holes());
+
+        storage.delete(1);
+        assert!(storage.may_have_holes());
+
+        storage.set(1, Value::Integer(6));
+        assert!(!storage.may_have_holes());
+
+        storage.push_hole();
+        assert!(storage.may_have_holes());
+
+        storage.splice(3, 1, &[]);
+        assert!(!storage.may_have_holes());
+
+        // Far past its end: it becomes sparse.
+        storage.set(1000, Value::Null);
+        assert!(storage.may_have_holes());
+
+        let mut storage = ArrayStorage::new(0);
+        assert!(!storage.may_have_holes());
+
+        storage.set_length(2);
+        assert!(storage.may_have_holes());
     }
 
     #[test]

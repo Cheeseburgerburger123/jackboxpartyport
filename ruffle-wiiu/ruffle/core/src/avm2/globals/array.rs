@@ -670,10 +670,14 @@ pub fn splice<'gc>(
 
     // FIXME Flash does not iterate over those elements like we do, it's too
     //   inefficient. Flash probably iterates through set properties only.
-    for i in actual_start..array_length {
-        let item = array_object.storage().get(i);
-        let resolved = resolve_array_hole(activation, this, i, item)?;
-        array_object.storage_mut(activation.gc()).set(i, resolved);
+    // (Without holes there's nothing to resolve. Jackbox games shuffle their
+    // content by splicing one element at a time out of a long array.)
+    if array_object.storage().may_have_holes() {
+        for i in actual_start..array_length {
+            let item = array_object.storage().get(i);
+            let resolved = resolve_array_hole(activation, this, i, item)?;
+            array_object.storage_mut(activation.gc()).set(i, resolved);
+        }
     }
 
     let ret = array_object.storage_mut(activation.gc()).splice(
