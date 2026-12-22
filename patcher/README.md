@@ -60,8 +60,9 @@ Advanced options > Install prerequisites.
 
 By hand (not recommended):
 
-1. Install [Homebrew](https://brew.sh) if you don't have it.
-2. In Terminal:
+1: Install Xcode (recommended) or, if you want to save space, Apple Command Line Tools (https://developer.apple.com/download/all/?q=command%20line%20tools) (Requires an Apple Developer Account)
+2. Install [Homebrew](https://brew.sh) if you don't have it.
+3. In Terminal:
    
    Apple Silicon Mac:
    ```bash
@@ -72,10 +73,10 @@ By hand (not recommended):
    Intel Mac:
     ```bash
    brew install ffmpeg vgmstream libvorbis mpg123
-   ```
-3: (Intel Mac Only) Go to https://adoptium.net/en-GB/download?link=https%3A%2F%2Fgithub.com%2Fadoptium%2Ftemurin25-binaries%2Freleases%2Fdownload%2Fjdk-25.0.5.1%252B2%2FOpenJDK25U-jdk_x64_mac_hotspot_25.0.5.1_2.pkg&vendor=Adoptium&checksum=18c3ecee6bd4bc7aedfb4be196e303d337b951a3e8b0d62a4b4cd4e52aa0b995 and install it.
+    ```
+4: (Intel Mac Only) Go to https://adoptium.net/en-GB/download?link=https%3A%2F%2Fgithub.com%2Fadoptium%2Ftemurin25-binaries%2Freleases%2Fdownload%2Fjdk-25.0.5.1%252B2%2FOpenJDK25U-jdk_x64_mac_hotspot_25.0.5.1_2.pkg&vendor=Adoptium&checksum=18c3ecee6bd4bc7aedfb4be196e303d337b951a3e8b0d62a4b4cd4e52aa0b995 and install it.
 
-4: 
+5: 
 ```bash
 python3 -m pip install --user wannacri
 ```
