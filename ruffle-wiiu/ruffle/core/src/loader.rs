@@ -1570,6 +1570,7 @@ pub fn load_netstream<'gc>(
 ) -> OwnedFuture<(), Error> {
     let player = uc.player_handle();
     let stream = NetStreamHandle::stash(uc, stream);
+    let url = request.url().to_string();
 
     Box::pin(async move {
         let fetch = player.lock().unwrap().fetch(request, FetchReason::Other);
@@ -1588,14 +1589,16 @@ pub fn load_netstream<'gc>(
 
                 loop {
                     let chunk = response.next_chunk().await;
-                    let is_end = matches!(chunk, Ok(None));
+                    // An error is the end too: a missing file stays missing, and asking for it
+                    // again and again froze the game.
+                    let is_end = !matches!(chunk, Ok(Some(_)));
                     player.lock().unwrap().update(|uc| -> Result<(), Error> {
                         let stream = stream.fetch(uc);
 
                         match chunk {
                             Ok(Some(mut data)) => stream.load_buffer(uc, &mut data),
                             Ok(None) => stream.finish_buffer(),
-                            Err(err) => stream.report_error(err),
+                            Err(err) => stream.report_error(uc, &url, err),
                         }
                         Ok(())
                     })?;
@@ -1617,7 +1620,7 @@ pub fn load_netstream<'gc>(
                 player.lock().unwrap().update(|uc| {
                     let stream = stream.fetch(uc);
 
-                    stream.report_error(response.error);
+                    stream.report_error(uc, &url, response.error);
                     Ok(())
                 })
             }

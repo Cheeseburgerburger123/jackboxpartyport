@@ -410,8 +410,26 @@ impl<'gc> NetStream<'gc> {
         self.source().expected_length.set(None);
     }
 
-    pub fn report_error(self, _error: Error) {
-        // TODO: Report an `asyncError` to AVM1 or 2.
+    /// Indicate that the data from `url` couldn't be loaded.
+    ///
+    /// If nothing was, the game is told that the file isn't there, as in Flash. Otherwise
+    /// what did arrive is all there is.
+    pub fn report_error(self, context: &mut UpdateContext<'gc>, url: &str, error: Error) {
+        tracing::error!("NetStream: couldn't load {url}: {error}");
+        if self.0.url.borrow().as_deref() != Some(url) {
+            return; // (it's playing something else by now)
+        }
+        if self.bytes_loaded() > 0 {
+            self.finish_buffer();
+            return;
+        }
+        self.trigger_status_event(
+            context,
+            [
+                ("code", "NetStream.Play.StreamNotFound"),
+                ("level", "error"),
+            ],
+        );
     }
 
     pub fn bytes_loaded(self) -> usize {

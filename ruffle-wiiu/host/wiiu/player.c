@@ -51,6 +51,7 @@ enum { STEP_OFF, STEP_LOOKUP, STEP_UPGRADE, STEP_WELCOME, STEP_IN, STEP_RETRY };
 static struct {
     int step;
     uint32_t sock;
+    uint32_t conn;      // counts the connections: a new one often gets the number of the one just closed
     uint64_t since;     // when the step began
     int asked;          // its request was sent
     uint64_t heard, pinged;
@@ -798,6 +799,7 @@ static void read_state(void) {
 static void hang_up(void) {
     if (P.sock) plat_sock_close(P.sock);
     P.sock = 0;
+    P.conn++;
 }
 
 static void gone_buttons(void) {
@@ -1155,8 +1157,8 @@ static void frame_done(void) {
 }
 
 static void take_frames(const uint8_t* p, size_t n) {
-    uint32_t sock = P.sock;
-    while (n && P.sock == sock && P.step >= STEP_WELCOME && P.step != STEP_RETRY) {
+    uint32_t conn = P.conn;
+    while (n && P.conn == conn && P.step >= STEP_WELCOME && P.step != STEP_RETRY) {
         if (!F.in_frame) {
             F.head[F.head_n++] = *p++;
             n--;
@@ -1234,7 +1236,7 @@ void player_frame(void) {
         if (now >= P.retry_at) begin(STEP_UPGRADE);
         return;
     }
-    uint32_t sock = P.sock;
+    uint32_t sock = P.sock, conn = P.conn;
     int state = sock ? plat_sock_state(sock) : 2;
     if (state == 1 && !P.asked) {
         P.asked = 1;
@@ -1244,12 +1246,12 @@ void player_frame(void) {
     if (state) {
         static uint8_t chunk[4096];
         uint32_t n;
-        while (P.sock == sock && P.step != STEP_OFF && P.step != STEP_RETRY && (n = plat_sock_recv(sock, chunk, sizeof(chunk)))) {
+        while (P.conn == conn && P.step != STEP_OFF && P.step != STEP_RETRY && (n = plat_sock_recv(sock, chunk, sizeof(chunk)))) {
             P.heard = now;
             if (P.step == STEP_LOOKUP || P.step == STEP_UPGRADE) take_http(chunk, n);
             else take_frames(chunk, n);
         }
-        if (P.sock != sock || P.step == STEP_OFF || P.step == STEP_RETRY) return; // (it moved on)
+        if (P.conn != conn || P.step == STEP_OFF || P.step == STEP_RETRY) return; // (it moved on)
     }
     if (state >= 2) {
         if (P.step == STEP_LOOKUP && g_http_n) looked_up(http_body(1));
