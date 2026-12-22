@@ -74,6 +74,8 @@ There's also a version that boots straight into Jackbox from its own Wii U menu 
 
 NOTE: This project used a lot of Claude code. Could it have been done by hand? Maybe. By me, with my schedule? nope lmao.
 
+#Running it in Ruffle on PC/Mac
+A Mac version of the custom Ruffle patch exists. Will upload here in the future.
 ---
 
 <p align="center">
