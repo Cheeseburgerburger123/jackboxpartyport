@@ -74,7 +74,7 @@ impl HostNavigator {
             if parsed.scheme() != "file" {
                 return None;
             }
-            local = in_pack_game(root, relative, self.pack_game.borrow().as_deref())?;
+            local = in_pack_game(root, self.pack_game.borrow().as_deref()?, relative)?;
             host::log(2, &format!("{relative} isn't in the pack's folder: using {}", local.display()));
         }
         let mut found = Url::parse("file:///").ok()?;
@@ -96,20 +96,12 @@ fn pack_game_of(root: &Path, path: &str) -> Option<String> {
     Some(rest.split_once('/')?.0.to_owned())
 }
 
-/// Some Jackbox packs' games (Party Pack 7's) ask for their own files as if they were in the pack's folder:
-/// "swf/quiplash3_global.swf" for games/Quiplash3/swf/quiplash3_global.swf. Looks in the game that was loaded
-/// last, then in every game, where it only counts if a single one has it.
-fn in_pack_game(root: &Path, relative: &str, current: Option<&str>) -> Option<PathBuf> {
-    if relative.is_empty() || relative.split('/').any(|part| part == "..") {
-        return None;
-    }
-    let games = root.join("games");
-    if let Some(found) = current.map(|game| games.join(game).join(relative)).filter(|f| is_file(f)) {
-        return Some(found);
-    }
-    let mut found = std::fs::read_dir(&games).ok()?.flatten().map(|e| e.path().join(relative)).filter(|f| is_file(f));
-    let only = found.next()?;
-    found.next().is_none().then_some(only)
+/// Jackbox games have some addresses written in as if they weren't in a pack: Party Pack 7's Quiplash 3 asks for
+/// "swf/quiplash3_global.swf", which is games/Quiplash3/swf/quiplash3_global.swf. `game` is the one being played.
+/// (No looking through games/ for it: the host has no directory listing.)
+fn in_pack_game(root: &Path, game: &str, relative: &str) -> Option<PathBuf> {
+    let local = root.join("games").join(game).join(relative);
+    is_file(&local).then_some(local)
 }
 
 /// "/wiiu/apps/x/swf/game/flash" -> "/wiiu/apps/x/swf/game"; none for an SWF directly in swf/.
@@ -213,12 +205,11 @@ mod tests {
         let game = |file: &str| root.join("games").join(file);
 
         let global = "swf/quiplash3_global.swf";
-        assert_eq!(in_pack_game(&root, global, None), Some(game("Quiplash3/swf/quiplash3_global.swf")));
-        // Two games have it: only the one being played counts.
-        assert_eq!(in_pack_game(&root, "data/start.swf", None), None);
-        assert_eq!(in_pack_game(&root, "data/start.swf", Some("JackboxTalks")), Some(game("JackboxTalks/data/start.swf")));
-        assert_eq!(in_pack_game(&root, "swf/missing.swf", Some("Quiplash3")), None);
-        assert_eq!(in_pack_game(&root, "../x", Some("Quiplash3")), None);
+        assert_eq!(in_pack_game(&root, "Quiplash3", global), Some(game("Quiplash3/swf/quiplash3_global.swf")));
+        assert_eq!(in_pack_game(&root, "JackboxTalks", global), None);
+        assert_eq!(in_pack_game(&root, "JackboxTalks", "data/start.swf"), Some(game("JackboxTalks/data/start.swf")));
+        assert_eq!(in_pack_game(&root, "Quiplash3", "swf"), None);
+        assert_eq!(in_pack_game(&root, "Quiplash3", ""), None);
 
         let main = game("Quiplash3/Quiplash3.swf");
         assert_eq!(pack_game_of(&root, main.to_str().unwrap()).as_deref(), Some("Quiplash3"));
