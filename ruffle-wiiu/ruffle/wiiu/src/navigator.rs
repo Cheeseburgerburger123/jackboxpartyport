@@ -9,6 +9,7 @@ use ruffle_core::backend::navigator::{
 };
 use ruffle_core::loader::Error;
 use ruffle_core::socket::{SocketAction, SocketHandle};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use url::{ParseError, Url};
@@ -19,13 +20,15 @@ pub struct HostNavigator {
     base_path: PathBuf,
     /// A game's own folder (swf/<folder>), which stands in for the top of its website.
     site_root: Option<PathBuf>,
+    /// The Jackbox pack game (its folder in games/) whose SWF was loaded last.
+    pack_game: RefCell<Option<String>>,
 }
 
 impl HostNavigator {
     pub fn new(spawner: NullSpawner, movie_url: &str) -> Self {
         let base_path = movie_folder(movie_url);
         let site_root = site_root(&base_path);
-        Self { spawner, base_path, site_root }
+        Self { spawner, base_path, site_root, pack_game: RefCell::new(None) }
     }
 
     /// Where a game saved with its website finds a file the browser would have found: "/flash/a.pak" and
@@ -49,11 +52,15 @@ impl HostNavigator {
                     return Some(format!("file:///.content/stubs/{file}"));
                 }
             }
-        }        let root = self.site_root.as_ref()?;
+        }
+        let root = self.site_root.as_ref()?;
         let path = percent_decode(parsed.path());
         let relative = match parsed.scheme() {
             "file" => {
-                if std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+                if is_file(Path::new(&path)) {
+                    if let Some(game) = pack_game_of(root, &path) {
+                        *self.pack_game.borrow_mut() = Some(game);
+                    }
                     return None;
                 }
                 path.strip_prefix(self.base_path.to_str()?).unwrap_or(&path)
@@ -61,14 +68,48 @@ impl HostNavigator {
             "http" | "https" => &path,
             _ => return None,
         };
-        let local = root.join(relative.trim_start_matches('/'));
-        if !std::fs::metadata(&local).is_ok_and(|m| m.is_file()) {
-            return None;
+        let relative = relative.trim_start_matches('/');
+        let mut local = root.join(relative);
+        if !is_file(&local) {
+            if parsed.scheme() != "file" {
+                return None;
+            }
+            local = in_pack_game(root, relative, self.pack_game.borrow().as_deref())?;
+            host::log(2, &format!("{relative} isn't in the pack's folder: using {}", local.display()));
         }
         let mut found = Url::parse("file:///").ok()?;
         found.set_path(local.to_str()?);
         Some(found.into())
     }
+}
+
+fn is_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// ".../swf/Pack/games/Quiplash3/Quiplash3.swf" -> "Quiplash3"; none for other files.
+fn pack_game_of(root: &Path, path: &str) -> Option<String> {
+    if !path.to_ascii_lowercase().ends_with(".swf") {
+        return None;
+    }
+    let rest = path.strip_prefix(root.to_str()?)?.strip_prefix("/games/")?;
+    Some(rest.split_once('/')?.0.to_owned())
+}
+
+/// Some Jackbox packs' games (Party Pack 7's) ask for their own files as if they were in the pack's folder:
+/// "swf/quiplash3_global.swf" for games/Quiplash3/swf/quiplash3_global.swf. Looks in the game that was loaded
+/// last, then in every game, where it only counts if a single one has it.
+fn in_pack_game(root: &Path, relative: &str, current: Option<&str>) -> Option<PathBuf> {
+    if relative.is_empty() || relative.split('/').any(|part| part == "..") {
+        return None;
+    }
+    let games = root.join("games");
+    if let Some(found) = current.map(|game| games.join(game).join(relative)).filter(|f| is_file(f)) {
+        return Some(found);
+    }
+    let mut found = std::fs::read_dir(&games).ok()?.flatten().map(|e| e.path().join(relative)).filter(|f| is_file(f));
+    let only = found.next()?;
+    found.next().is_none().then_some(only)
 }
 
 /// "/wiiu/apps/x/swf/game/flash" -> "/wiiu/apps/x/swf/game"; none for an SWF directly in swf/.
@@ -151,5 +192,37 @@ impl NavigatorBackend for HostNavigator {
     ) {
         host::log(2, &format!("net: game opens a socket to {host}:{port}"));
         self.spawner.spawn_local(Box::pin(crate::net::run_socket(host, port, timeout, handle, receiver, sender)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_games_files() {
+        let root = std::env::temp_dir().join(format!("pack-{}", std::process::id()));
+        let put = |file: &str| {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        };
+        put("games/Quiplash3/swf/quiplash3_global.swf");
+        put("games/Quiplash3/data/start.swf");
+        put("games/JackboxTalks/data/start.swf");
+        let game = |file: &str| root.join("games").join(file);
+
+        let global = "swf/quiplash3_global.swf";
+        assert_eq!(in_pack_game(&root, global, None), Some(game("Quiplash3/swf/quiplash3_global.swf")));
+        // Two games have it: only the one being played counts.
+        assert_eq!(in_pack_game(&root, "data/start.swf", None), None);
+        assert_eq!(in_pack_game(&root, "data/start.swf", Some("JackboxTalks")), Some(game("JackboxTalks/data/start.swf")));
+        assert_eq!(in_pack_game(&root, "swf/missing.swf", Some("Quiplash3")), None);
+        assert_eq!(in_pack_game(&root, "../x", Some("Quiplash3")), None);
+
+        let main = game("Quiplash3/Quiplash3.swf");
+        assert_eq!(pack_game_of(&root, main.to_str().unwrap()).as_deref(), Some("Quiplash3"));
+        assert_eq!(pack_game_of(&root, root.join("TJPPLoader.swf").to_str().unwrap()), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
