@@ -10,6 +10,9 @@ into MP3s with `fmod/fmod-index.json`, and converts the CRIWARE `.usm` videos to
 
 The game install is only read; everything is written to a new folder.
 
+**Which version you have:** it's in the window's title bar and at the top of the log, e.g. `2026.12.22` (the
+date of the change). From Terminal: `python3 jackbox_patcher.py --version`.
+
 **Not affiliated with Jackbox Games.** You need your own copy of the games. This folder has no game files
 (no art, sounds, videos, fonts or Jackbox code): everything game-related is read from your copy while
 patching and only written to your own computer or SD card. Please don't share patched games.

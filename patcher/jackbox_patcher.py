@@ -46,6 +46,8 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+from patcher_version import VERSION  # noqa: E402
+
 FFDEC_VERSION = "26.6.0"
 FFDEC_URL = ("https://github.com/jindrapetrik/jpexs-decompiler/releases/download/"
              f"version{FFDEC_VERSION}/ffdec_{FFDEC_VERSION}.zip")
@@ -965,6 +967,7 @@ def set_autoboot(sd, game, original=None):
 # ---------------------------------------------------------------- main
 
 def run_patcher(args):
+    log(f"Jackbox patcher {VERSION}")
     tools = check_tools(args)
     src, loader = find_game_root(args.game)
     sd = Path(args.sd).expanduser().resolve() if args.sd else None
@@ -1128,6 +1131,7 @@ def main():
         jackbox_patcher_gui.main()
         return
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"Jackbox patcher {VERSION}")
     ap.add_argument("game", nargs="?", help="the game folder (holding its loader SWF), or the .app on a Mac")
     ap.add_argument("output", nargs="?", default=None,
                     help="new folder to write (default: next to this script, named after the loader)")

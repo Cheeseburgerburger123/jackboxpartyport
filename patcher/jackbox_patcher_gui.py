@@ -27,7 +27,7 @@ class App:
         self.root = root
         self.lines = queue.Queue()
         self.worker = None
-        root.title("Jackbox patcher for Flashplayer Emu")
+        root.title(f"Jackbox patcher for Flashplayer Emu (version {jp.VERSION})")
         root.minsize(660, 640)
 
         f = ttk.Frame(root, padding=12)

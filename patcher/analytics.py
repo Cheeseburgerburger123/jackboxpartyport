@@ -22,7 +22,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "2026.12.21"
+from patcher_version import VERSION
 MEASUREMENT_ID = "G-ZDG68Y43DC"
 API_SECRET = "yO8aqXvrTE6qtLRfY1YXJQ"
 URL = f"https://www.google-analytics.com/mp/collect?measurement_id={MEASUREMENT_ID}&api_secret={API_SECRET}"
