@@ -38,14 +38,26 @@ struct State {
     executor: NullExecutor,
     audio: AudioMixerProxy,
     pack: Rc<RefCell<navigator::Pack>>,
+    leaving: Option<Leaving>,
     to_menu: Option<ToMenu>,
+}
+
+/// A Jackbox pack that goes back to its menu, and is about to be started again (see `loading_screen_is_up`).
+struct Leaving {
+    since: Instant,
+    frames: u32,
 }
 
 /// A Jackbox pack that was started again to show its menu, and isn't there yet (see `tick_to_menu`).
 struct ToMenu {
     since: Instant,
     steps: u32,
+    /// Steps since it asked for its menu.
+    there: u32,
 }
+
+/// How many of its frames a pack's own loading screen gets to come up (its text slides or fades in).
+const LOADING_SCREEN_FRAMES: u32 = 24;
 
 static mut STATE: Option<State> = None;
 
@@ -128,7 +140,7 @@ pub extern "C" fn rw_start(url: *const u8, url_len: u32, width: u32, height: u32
         host::log(2, &format!("{page}: {} settings for the game", settings.len()));
         settings
     });
-    let to_menu = (lines.next() == Some("menu")).then(|| ToMenu { since: Instant::now(), steps: 0 });
+    let to_menu = (lines.next() == Some("menu")).then(|| ToMenu { since: Instant::now(), steps: 0, there: 0 });
     let executor = NullExecutor::new();
     let navigator = navigator::HostNavigator::new(executor.spawner(), url);
     let pack = navigator.pack.clone();
@@ -177,6 +189,7 @@ pub extern "C" fn rw_start(url: *const u8, url_len: u32, width: u32, height: u32
             executor,
             audio: proxy,
             pack,
+            leaving: None,
             to_menu,
         })
     };
@@ -198,12 +211,23 @@ pub extern "C" fn rw_tick(dt_ms: f64) -> i32 {
         return tick_to_menu(s);
     }
     advance(s, dt_ms);
-    if s.pack.borrow().menu_again {
+    let draw = s.player.lock().unwrap().needs_render();
+    if s.pack.borrow().menu_again && loading_screen_is_up(&mut s.leaving, draw) {
         // (Flash saves what games keep when they close, and this one is about to.)
         s.player.lock().unwrap().flush_shared_objects();
         return TICK_RESTART;
     }
-    s.player.lock().unwrap().needs_render() as i32
+    draw as i32
+}
+
+/// A pack shows its own loading screen as it goes back to its menu. The host keeps that on the TV while the pack
+/// starts again, so it gets a moment to come up first.
+fn loading_screen_is_up(leaving: &mut Option<Leaving>, draw: bool) -> bool {
+    /// Not longer than this, however slowly the console draws it.
+    const AT_MOST: Duration = Duration::from_millis(1500);
+    let leaving = leaving.get_or_insert_with(|| Leaving { since: Instant::now(), frames: 0 });
+    leaving.frames += draw as u32;
+    leaving.frames > LOADING_SCREEN_FRAMES || leaving.since.elapsed() > AT_MOST
 }
 
 fn advance(s: &mut State, dt_ms: f64) {
@@ -215,7 +239,8 @@ fn advance(s: &mut State, dt_ms: f64) {
 
 /// A restarted pack begins with its intro and its start screen, like any time it's started. This runs them without
 /// showing them, as fast as the console can and with their sound thrown away, and presses Enter until the pack asks
-/// for its menu.
+/// for its menu. The TV shows the pack's loading screen from before all along, so the new one is hidden until it has
+/// come up as well.
 fn tick_to_menu(s: &mut State) -> i32 {
     const STEP_MS: f64 = 1000.0 / 30.0;
     const STEP_SAMPLES: usize = audio::SAMPLE_RATE as usize / 30 * 2;
@@ -229,29 +254,36 @@ fn tick_to_menu(s: &mut State) -> i32 {
 
     let start = Instant::now();
     let mut sound = vec![0i16; STEP_SAMPLES];
-    while let Some(way) = &mut s.to_menu {
-        let step = way.steps;
-        way.steps += 1;
-        let took = way.since.elapsed();
-        match step % PRESS {
-            0 => press(s, true, KEY_ENTER),
-            HOLD => press(s, false, KEY_ENTER),
-            _ => {}
+    let Some(mut way) = s.to_menu.take() else { return TICK_TO_MENU };
+    loop {
+        if way.there == 0 {
+            match way.steps % PRESS {
+                0 => press(s, true, KEY_ENTER),
+                HOLD => press(s, false, KEY_ENTER),
+                _ => {}
+            }
         }
         advance(s, STEP_MS);
         s.audio.mix::<i16>(&mut sound);
-        let there = s.pack.borrow().at_menu;
-        if there || took > GIVE_UP {
+        way.steps += 1;
+        let took = way.since.elapsed();
+        let gave_up = took > GIVE_UP;
+        if s.pack.borrow().at_menu {
+            way.there += 1;
+        }
+        if way.there == 1 || (way.there == 0 && gave_up) {
             press(s, false, KEY_ENTER);
-            s.to_menu = None;
-            let what = if there { "the pack opens its menu" } else { "the pack didn't open its menu, showing it" };
-            host::log(2, &format!("{what} after {} ms ({} frames)", took.as_millis(), step + 1));
+            let what = if way.there == 1 { "the pack opens its menu" } else { "the pack didn't open its menu, showing it" };
+            host::log(2, &format!("{what} after {} ms ({} frames)", took.as_millis(), way.steps));
+        }
+        if way.there > LOADING_SCREEN_FRAMES || gave_up {
             return 1;
         }
         if start.elapsed() >= BUDGET {
             break;
         }
     }
+    s.to_menu = Some(way);
     TICK_TO_MENU
 }
 
@@ -531,4 +563,23 @@ pub extern "C" fn rw_audio_mix(out: *mut i16, frames: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn rw_audio_rate() -> u32 {
     audio::SAMPLE_RATE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packs_loading_screen_comes_up_before_it_is_started_again() {
+        // It counts the frames that are drawn.
+        let mut leaving = None;
+        for _ in 0..LOADING_SCREEN_FRAMES {
+            assert!(!loading_screen_is_up(&mut leaving, true));
+            assert!(!loading_screen_is_up(&mut leaving, false));
+        }
+        assert!(loading_screen_is_up(&mut leaving, true));
+        // One that isn't drawn at all doesn't hold the pack up.
+        let mut leaving = Some(Leaving { since: Instant::now() - Duration::from_secs(2), frames: 0 });
+        assert!(loading_screen_is_up(&mut leaving, false));
+    }
 }

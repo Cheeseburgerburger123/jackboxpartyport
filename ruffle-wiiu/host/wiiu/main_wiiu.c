@@ -1824,6 +1824,14 @@ static void show_fps(int fps) {
 // again to show its own menu.
 enum { PLAYED_QUIT = 0, PLAYED_LEAVE = 1, PLAYED_RESTART = 2 };
 
+// Whether there's (almost) nothing on a picture of the screen: all of it black.
+static int blank_picture(const uint8_t* px) {
+    int seen = 0, lit = 0;
+    for (size_t i = 0; i < (size_t)SCREEN_W * SCREEN_H * 4; i += 4 * 7, seen++) // (one in 7 is enough)
+        if (px[i] > 40 || px[i + 1] > 40 || px[i + 2] > 40) lit++;
+    return lit < seen / 1000;
+}
+
 static int play_game(const char* path, uint8_t* canvas, int to_menu) {
     logf_("starting %s%s", path, to_menu ? " (straight to its menu)" : "");
     // A loading screen until the game draws: unpacking a big file holds up the first tick for many
@@ -1834,7 +1842,9 @@ static int play_game(const char* path, uint8_t* canvas, int to_menu) {
 #ifdef RW_DIRECT_GAME
     plain = !to_menu;
 #endif
-    if (plain) { // plain black until the game draws
+    if (to_menu && !blank_picture(canvas)) {
+        // A pack that's started again keeps its own: the canvas has the picture it stopped at (RW_TICK_RESTART).
+    } else if (plain) { // plain black until the game draws
         memset(canvas, 0, (size_t)SCREEN_W * SCREEN_H * 4);
         for (size_t i = 3; i < (size_t)SCREEN_W * SCREEN_H * 4; i += 4) canvas[i] = 255;
     } else {
@@ -2094,6 +2104,8 @@ static int play_game(const char* path, uint8_t* canvas, int to_menu) {
             uint8_t *base, *end, *low;
             rw_res_range(&base, &end, &low);
             logf_("the pack goes back to its menu: starting it again, to free the %u MB its games used", (unsigned)((end - low) >> 20));
+            // The TV shows the pack's own loading screen now. It stays there until the pack has come up again.
+            gfx_gx2_read_screen(canvas);
             restart = 1;
             break;
         }

@@ -114,6 +114,7 @@ enum {
     RW_TICK_DRAW = 1,    // the picture changed
     RW_TICK_TO_MENU = 2, // a Jackbox pack that was started with "menu" isn't there yet: there's nothing to show
     RW_TICK_RESTART = 3, // a Jackbox pack goes back to its menu after a game: reset, and start it again with "menu"
+                         // (its own loading screen is up by now: keep that picture until RW_TICK_DRAW)
 };
 int rw_core_tick(double dt_ms);
 void rw_core_render(void);
