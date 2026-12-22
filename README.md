@@ -2,7 +2,7 @@
 
 This fork adds what the Jackbox Party Starter needs to run on the Wii U: internet connections (HTTPS and secure sockets, so room codes work and phones can join from jackbox.tv), faster H.264 video, and fixes for running out of memory.
 
-**You need your own copy of a Jackbox game (known working: Pack 7, Pack 9, Party Starter (recommended)), patched to run in Flash Player.** I can't share the game files, and there's no full guide yet. The steps below are the outline. An AI assistant (Claude, Codex, ...) can help with each one if you point it at this file.
+**You need your own copy of a Jackbox game (known working: Pack 7, Pack 9, Party Starter (recommended)), patched to run in Flash Player.** I can't share the game files because I am being very careful about this projects legality (I don't want Jackbox to hate me for this lmao), and this guide is not perfect yet. The steps below are the outline. An AI assistant (Claude, Codex, ...) can help point you in the right direction if you point it at this file.
 
 | Game | Status |
 | --- | --- |
