@@ -31,7 +31,7 @@ FMOD `.bank` sound files and the CRIWARE `.usm` videos. It tells you straight aw
 | --- | --- |
 | Mac (Steam) | Tested. Give it the `.app` or the folder holding it. |
 | Windows (Steam) | Untested, but it has the same game files as the Mac copy, so it should work. |
-| Linux / SteamOS (Steam) | Unknown. Steam's "SteamOS + Linux" versions run on most distros, but nobody has checked whether they contain the files above. If not, get the Windows version instead: in Steam, the game's Properties > Compatibility > "Force the use of a specific Steam Play compatibility tool" > pick a Proton version. |
+| Linux / SteamOS (Steam) | Unknown. Steam's "SteamOS + Linux" versions run on most distros, but I don't know how it runs on Linux, since adobe never released a version of AIR for Linux, and I don't have a Linux PC to check how it works. If it doesn't have the files needed, get the Windows version instead: in Steam, the game's Properties > Compatibility > "Force the use of a specific Steam Play compatibility tool" > pick a Proton version. |
 
 To find the game's folder in Steam: right-click the game > Manage > Browse local files.
 
