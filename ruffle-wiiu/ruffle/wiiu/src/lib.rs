@@ -28,12 +28,23 @@ use ruffle_core::events::{
 use ruffle_core::{
     FloatDuration, Player, PlayerBuilder, PlayerEvent, StageAlign, StageScaleMode,
 };
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 struct State {
     player: Arc<Mutex<Player>>,
     executor: NullExecutor,
     audio: AudioMixerProxy,
+    pack: Rc<RefCell<navigator::Pack>>,
+    to_menu: Option<ToMenu>,
+}
+
+/// A Jackbox pack that was started again to show its menu, and isn't there yet (see `tick_to_menu`).
+struct ToMenu {
+    since: Instant,
+    steps: u32,
 }
 
 static mut STATE: Option<State> = None;
@@ -106,8 +117,9 @@ pub extern "C" fn rw_start(url: *const u8, url_len: u32, width: u32, height: u32
     let Ok(url) = std::str::from_utf8(url) else {
         return 1;
     };
-    // "<movie url>\n<spoofed url>\n<web page>": the address sitelocked games are told they run from, and the page
-    // that embeds a game saved with its website. Either can be empty.
+    // "<movie url>\n<spoofed url>\n<web page>\n<menu>": the address sitelocked games are told they run from, the page
+    // that embeds a game saved with its website, and "menu" to take a Jackbox pack straight to its menu. Each can be
+    // empty.
     let mut lines = url.split('\n');
     let url = lines.next().unwrap_or("");
     let spoof = lines.next().filter(|s| !s.is_empty()).map(str::to_string);
@@ -116,8 +128,10 @@ pub extern "C" fn rw_start(url: *const u8, url_len: u32, width: u32, height: u32
         host::log(2, &format!("{page}: {} settings for the game", settings.len()));
         settings
     });
+    let to_menu = (lines.next() == Some("menu")).then(|| ToMenu { since: Instant::now(), steps: 0 });
     let executor = NullExecutor::new();
     let navigator = navigator::HostNavigator::new(executor.spawner(), url);
+    let pack = navigator.pack.clone();
     let (audio, proxy) = audio::HostAudioBackend::new();
     let player = PlayerBuilder::new()
         .with_renderer(render::HostRenderer::new(width, height))
@@ -162,23 +176,83 @@ pub extern "C" fn rw_start(url: *const u8, url_len: u32, width: u32, height: u32
             player,
             executor,
             audio: proxy,
+            pack,
+            to_menu,
         })
     };
     0
 }
 
-/// Advances the movie by `dt_ms` of wall time. Returns 1 if a new frame should be rendered.
+/// What `rw_tick` returns besides 0 and 1 (RW_TICK_* in rw_core.h).
+const TICK_TO_MENU: i32 = 2;
+const TICK_RESTART: i32 = 3;
+
+/// Advances the movie by `dt_ms` of wall time. Returns 1 if a new frame should be rendered, 2 while a pack started
+/// with "menu" is on its way there (nothing to show yet), 3 when a pack goes back to its menu after a game: the host
+/// then starts it again with "menu".
 #[unsafe(no_mangle)]
 pub extern "C" fn rw_tick(dt_ms: f64) -> i32 {
     let Some(s) = state() else { return 0 };
     let _tag = swf::alloc_tag::Scope::new(swf::alloc_tag::LOGIC);
+    if s.to_menu.is_some() {
+        return tick_to_menu(s);
+    }
+    advance(s, dt_ms);
+    if s.pack.borrow().menu_again {
+        // (Flash saves what games keep when they close, and this one is about to.)
+        s.player.lock().unwrap().flush_shared_objects();
+        return TICK_RESTART;
+    }
+    s.player.lock().unwrap().needs_render() as i32
+}
+
+fn advance(s: &mut State, dt_ms: f64) {
     net::wake_all();
     s.executor.run();
-    let mut player = s.player.lock().unwrap();
-    player.tick(FloatDuration::from_millis(dt_ms));
-    drop(player);
+    s.player.lock().unwrap().tick(FloatDuration::from_millis(dt_ms));
     s.executor.run();
-    s.player.lock().unwrap().needs_render() as i32
+}
+
+/// A restarted pack begins with its intro and its start screen, like any time it's started. This runs them without
+/// showing them, as fast as the console can and with their sound thrown away, and presses Enter until the pack asks
+/// for its menu.
+fn tick_to_menu(s: &mut State) -> i32 {
+    const STEP_MS: f64 = 1000.0 / 30.0;
+    const STEP_SAMPLES: usize = audio::SAMPLE_RATE as usize / 30 * 2;
+    /// Enter goes down every PRESS steps, for HOLD of them.
+    const PRESS: u32 = 10;
+    const HOLD: u32 = 3;
+    /// How long the host waits for one tick (it checks the buttons in between).
+    const BUDGET: Duration = Duration::from_millis(80);
+    /// Longer than it can take: something is in the way, so the player gets to see it.
+    const GIVE_UP: Duration = Duration::from_secs(30);
+
+    let start = Instant::now();
+    let mut sound = vec![0i16; STEP_SAMPLES];
+    while let Some(way) = &mut s.to_menu {
+        let step = way.steps;
+        way.steps += 1;
+        let took = way.since.elapsed();
+        match step % PRESS {
+            0 => press(s, true, KEY_ENTER),
+            HOLD => press(s, false, KEY_ENTER),
+            _ => {}
+        }
+        advance(s, STEP_MS);
+        s.audio.mix::<i16>(&mut sound);
+        let there = s.pack.borrow().at_menu;
+        if there || took > GIVE_UP {
+            press(s, false, KEY_ENTER);
+            s.to_menu = None;
+            let what = if there { "the pack opens its menu" } else { "the pack didn't open its menu, showing it" };
+            host::log(2, &format!("{what} after {} ms ({} frames)", took.as_millis(), step + 1));
+            return 1;
+        }
+        if start.elapsed() >= BUDGET {
+            break;
+        }
+    }
+    TICK_TO_MENU
 }
 
 /// Frees all the memory the game no longer uses, for when it's nearly out.
@@ -267,12 +341,13 @@ pub extern "C" fn rw_mouse(kind: u32, x: f64, y: f64, button: u32) -> i32 {
 }
 
 /// Named keys the host can send with `rw_key` (codes below 0x100 are ASCII characters).
+const KEY_ENTER: u32 = 0x104;
 const KEY_NAMED: [(u32, NamedKey, PhysicalKey); 13] = [
     (0x100, NamedKey::ArrowLeft, PhysicalKey::ArrowLeft),
     (0x101, NamedKey::ArrowRight, PhysicalKey::ArrowRight),
     (0x102, NamedKey::ArrowUp, PhysicalKey::ArrowUp),
     (0x103, NamedKey::ArrowDown, PhysicalKey::ArrowDown),
-    (0x104, NamedKey::Enter, PhysicalKey::Enter),
+    (KEY_ENTER, NamedKey::Enter, PhysicalKey::Enter),
     (0x105, NamedKey::Escape, PhysicalKey::Escape),
     (0x106, NamedKey::Backspace, PhysicalKey::Backspace),
     (0x107, NamedKey::Tab, PhysicalKey::Tab),
@@ -304,6 +379,13 @@ fn char_physical(c: char) -> PhysicalKey {
 #[unsafe(no_mangle)]
 pub extern "C" fn rw_key(down: u32, code: u32) {
     let Some(s) = state() else { return };
+    // (Buttons don't count until the pack's menu is there: nobody can see what they'd do.)
+    if s.to_menu.is_none() {
+        press(s, down != 0, code);
+    }
+}
+
+fn press(s: &mut State, down: bool, code: u32) {
     let key = if let Some((_, named, physical)) = KEY_NAMED.iter().find(|k| k.0 == code) {
         KeyDescriptor {
             physical_key: *physical,
@@ -319,7 +401,7 @@ pub extern "C" fn rw_key(down: u32, code: u32) {
         }
     };
     let mut player = s.player.lock().unwrap();
-    if down != 0 {
+    if down {
         player.handle_event(PlayerEvent::KeyDown { key });
         if code < 0x100 && code >= 0x20 {
             if let Some(c) = char::from_u32(code) {
@@ -440,7 +522,9 @@ pub extern "C" fn rw_audio_mix(out: *mut i16, frames: u32) {
     let buf = unsafe { std::slice::from_raw_parts_mut(out, frames as usize * 2) };
     buf.fill(0);
     if let Some(s) = state() {
-        s.audio.mix::<i16>(buf);
+        if s.to_menu.is_none() {
+            s.audio.mix::<i16>(buf);
+        }
     }
 }
 

@@ -90,6 +90,7 @@ void plat_log(int level, const char* msg);
 
 // Network connections (TCP, TLS when `tls`), served by the platform. States: 0 connecting, 1 open,
 // 2 failed, 3 closed by the other side (data already received can still be read).
+#define PLAT_SOCKS 16 // open at once: their ids are 1 to PLAT_SOCKS
 uint32_t plat_sock_open(const char* host, uint32_t port, int tls);
 int plat_sock_state(uint32_t id);
 uint32_t plat_sock_send(uint32_t id, const uint8_t* data, uint32_t len);
@@ -103,10 +104,17 @@ void plat_random(uint8_t* buf, size_t n);
 int rw_core_init(const char* root);
 // Throws the current player away (also after a trap) and starts a fresh wasm instance.
 int rw_core_reset(void);
-// url: e.g. "file:///swf/game.swf". Returns 0 on success.
+// url: e.g. "file:///swf/game.swf", then optional lines (rw_start in ruffle/wiiu/src/lib.rs). Returns 0 on success.
 int rw_core_start(const char* url, uint32_t width, uint32_t height);
 // Where the player's ".content/" paths point (files bundled with the app).
 void rw_core_set_content(const char* dir);
+// What rw_core_tick returns.
+enum {
+    RW_TICK_SAME = 0,    // nothing new to draw
+    RW_TICK_DRAW = 1,    // the picture changed
+    RW_TICK_TO_MENU = 2, // a Jackbox pack that was started with "menu" isn't there yet: there's nothing to show
+    RW_TICK_RESTART = 3, // a Jackbox pack goes back to its menu after a game: reset, and start it again with "menu"
+};
 int rw_core_tick(double dt_ms);
 void rw_core_render(void);
 void rw_core_resize(uint32_t width, uint32_t height);

@@ -954,19 +954,22 @@ static void spoof_for(const char* game, char* out, size_t n) {
     fclose(f);
 }
 
-static void start_url(const char* game, uint32_t w, uint32_t h) {
+// `to_menu`: a Jackbox pack is started again to show its menu (see run_game).
+static void start_url(const char* game, uint32_t w, uint32_t h, int to_menu) {
     char spoof[256], url[1000], page[300] = "";
     spoof_for(game, spoof, sizeof(spoof));
-    // A game in its own folder: the web page that embeds it holds its settings (FlashVars).
+    // A game in its own folder: the web page that embeds it holds its settings (FlashVars). (A Jackbox game has no
+    // page, and looking for one through a whole pack's folders took 2-3 s.)
     const char* in_swf = strstr(game, "/swf/");
     const char* folder_end = in_swf ? strchr(in_swf + 5, '/') : NULL;
     if (folder_end) {
-        char root[300], swf[300];
+        char root[300], swf[300], config[330];
         snprintf(root, sizeof(root), "%.*s", (int)(folder_end - game), game);
-        if (!find_site_page(root, root, base_name(game), 2, swf, sizeof(swf), page, sizeof(page)))
+        snprintf(config, sizeof(config), "%s/jbg.config.jet", root);
+        if (!file_exists(config) && !find_site_page(root, root, base_name(game), 2, swf, sizeof(swf), page, sizeof(page)))
             find_site_page(root, root, NULL, 2, swf, sizeof(swf), page, sizeof(page));
     }
-    snprintf(url, sizeof(url), "file://%s\n%s\n%s", game, spoof, page);
+    snprintf(url, sizeof(url), "file://%s\n%s\n%s\n%s", game, spoof, page, to_menu ? "menu" : "");
     if (rw_core_start(url, w, h) != 0) logf_("rw_start failed for %s", game);
 }
 
@@ -1028,7 +1031,7 @@ static void make_thumb(UiGame* g, int index, int total, uint8_t* canvas) {
     gfx_tex_update_screen(canvas);
     present();
     rw_core_reset();
-    start_url(g->path, CAPTURE_W, CAPTURE_H);
+    start_url(g->path, CAPTURE_W, CAPTURE_H, 0);
     logf_("picture of %s: game started", g->path);
     int left = -1; // ticks still to run once loaded
     uint64_t start = OSGetSystemTime(), last_shown = start;
@@ -1817,21 +1820,26 @@ static void show_fps(int fps) {
     g_hud_px = px;
 }
 
-// Plays a game until the player holds Minus (returns 1: back to the menu) or the app quits (0).
-static int run_game(const char* path, uint8_t* canvas) {
-    logf_("starting %s", path);
+// What play_game returns: the app quits, the player held Minus (back to the menu), or a Jackbox pack is to be started
+// again to show its own menu.
+enum { PLAYED_QUIT = 0, PLAYED_LEAVE = 1, PLAYED_RESTART = 2 };
+
+static int play_game(const char* path, uint8_t* canvas, int to_menu) {
+    logf_("starting %s%s", path, to_menu ? " (straight to its menu)" : "");
     // A loading screen until the game draws: unpacking a big file holds up the first tick for many
     // seconds on the console (DinoRun: 13 s), which used to look like a freeze.
     int gi = game_by_path(path);
     const char* slash = strrchr(path, '/');
+    int plain = 0;
 #ifdef RW_DIRECT_GAME
-    (void)gi;
-    (void)slash;
-    memset(canvas, 0, (size_t)SCREEN_W * SCREEN_H * 4); // plain black until the game draws
-    for (size_t i = 3; i < (size_t)SCREEN_W * SCREEN_H * 4; i += 4) canvas[i] = 255;
-#else
-    ui_draw_loading(canvas, gi >= 0 ? g_games[gi].title : g_direct_title ? g_direct_title : slash ? slash + 1 : path);
+    plain = !to_menu;
 #endif
+    if (plain) { // plain black until the game draws
+        memset(canvas, 0, (size_t)SCREEN_W * SCREEN_H * 4);
+        for (size_t i = 3; i < (size_t)SCREEN_W * SCREEN_H * 4; i += 4) canvas[i] = 255;
+    } else {
+        ui_draw_loading(canvas, gi >= 0 ? g_games[gi].title : g_direct_title ? g_direct_title : slash ? slash + 1 : path);
+    }
     gfx_tex_update_screen(canvas);
     gfx_gx2_set_fade(1.0f);
     present();
@@ -1839,14 +1847,14 @@ static int run_game(const char* path, uint8_t* canvas) {
     // A fresh player: the picture captures or the last game may have left one running (or crashed).
     rw_core_reset();
     set_phase("playing %s", path);
-    start_url(path, SCREEN_W, SCREEN_H);
+    start_url(path, SCREEN_W, SCREEN_H, to_menu);
     gamepad_start(path, gi >= 0 ? g_games[gi].title : g_direct_title);
     float logic_avg = 0; // the game's logic per game frame, in ms (the GamePad's video waits while it's high)
     int osk_tab_on = -1;
     const KeyMap* keymap_prev = NULL;
     size_t keymap_prev_n = 0;
     // Script frames count from the game's start.
-    int gframe = 0, quit = 0, leave = 0, touching = 0, border_done = 0, minus_armed = 0;
+    int gframe = 0, quit = 0, leave = 0, restart = 0, touching = 0, border_done = 0, minus_armed = 0;
     float cursor_x = SCREEN_W / 2, cursor_y = SCREEN_H / 2, cursor_idle = 99.0f, pointer_x = -1, pointer_y = -1;
     float script_sx = 0, script_sy = 0;
     int click_l_prev = 0, click_r_prev = 0, script_stick = 0;
@@ -2081,7 +2089,15 @@ static int run_game(const char* path, uint8_t* canvas) {
         if (dt > 50) dt = 50;
         if (g_nscript && !script_realtime) dt = 1000.0 / 60.0; // scripted runs: fixed steps, same as the PC host
         uint64_t t0 = OSGetSystemTime();
-        int changed = rw_core_tick(dt);
+        int ticked = rw_core_tick(dt);
+        if (ticked == RW_TICK_RESTART) {
+            uint8_t *base, *end, *low;
+            rw_res_range(&base, &end, &low);
+            logf_("the pack goes back to its menu: starting it again, to free the %u MB its games used", (unsigned)((end - low) >> 20));
+            restart = 1;
+            break;
+        }
+        int changed = ticked == RW_TICK_DRAW;
         // The engine frees what a game dropped a little at a time, which is too slow for a game loading a new level
         // with the old one's pictures still around (Happy Wheels ran out of memory). When the block is nearly full,
         // and has filled further since the last time, everything unused is freed at once.
@@ -2130,7 +2146,8 @@ static int run_game(const char* path, uint8_t* canvas) {
         if (changed) logic_avg += ((float)OSTicksToMicroseconds(t1 - t0) / 1000.0f - logic_avg) * 0.05f;
         // Drawn only when the game has a new picture: most Flash games run at 24-30 fps, and drawing the
         // same frame again at 60 doubled the CPU and GPU work. The last picture stays on screen.
-        if (changed || gframe < 2 || want_shot) rw_core_render();
+        // (The loading screen does, while a pack that was started again is on its way to its menu.)
+        if (ticked != RW_TICK_TO_MENU && (changed || gframe < 2 || want_shot)) rw_core_render();
         busy += OSGetSystemTime() - t0;
         tick_busy += t1 - t0;
 
@@ -2279,7 +2296,18 @@ static int run_game(const char* path, uint8_t* canvas) {
     }
     rw_core_reset(); // stop the game and free everything it used
     if (leave) logf_("back to the menu");
-    return leave && !quit && running();
+    if (quit || !running()) return PLAYED_QUIT;
+    return leave ? PLAYED_LEAVE : restart ? PLAYED_RESTART : PLAYED_QUIT;
+}
+
+// Plays a game until the player holds Minus (returns 1: back to the menu) or the app quits (0).
+// A Jackbox pack is started again each time it goes back to its own menu after a game. What the pack has loaded stays
+// in memory while it runs, so the third game of a session used to run out (Party Pack 7: 340 MB for Quiplash 3, 590
+// with Talking Points), and the old games' leftovers slowed the menu and the next games down.
+static int run_game(const char* path, uint8_t* canvas) {
+    int played = play_game(path, canvas, 0);
+    while (played == PLAYED_RESTART) played = play_game(path, canvas, 1);
+    return played;
 }
 
 static void app_main(void) {

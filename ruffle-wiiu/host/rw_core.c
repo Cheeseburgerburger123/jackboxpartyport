@@ -1077,6 +1077,8 @@ int rw_core_reset(void) {
         g_have_inst = 0;
         gfx_reset();
         gfx_h264_reset();
+        // Connections the game left open: nothing else closes them, and each keeps its place, thread and memory.
+        for (uint32_t id = 1; id <= PLAT_SOCKS; id++) plat_sock_close(id);
     }
     reset_fds();
     g_video_hint[0] = 0;

@@ -100,6 +100,15 @@ typedef struct {
     char arg[256];
 } ScriptLine;
 
+// Starts a movie. `to_menu`: a Jackbox pack that's started again to show its menu (RW_TICK_RESTART).
+static int start_movie(const char* movie, const char* spoof, int to_menu, int w, int h) {
+    char url[900];
+    snprintf(url, sizeof(url), "file:///%s\n%s\n\n%s", movie[0] == '/' ? movie + 1 : movie, spoof ? spoof : "", to_menu ? "menu" : "");
+    int r = rw_core_start(url, (uint32_t)w, (uint32_t)h);
+    if (r != 0) fprintf(stderr, "rw_start failed: %s\n", movie);
+    return r;
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: rwpc <root> <movie> [-w W -h H] [-frames N] [-out dir] [-every N] [-script f] [-show] [-wav f]\n");
@@ -173,12 +182,7 @@ int main(int argc, char** argv) {
         if (audio) SDL_PauseAudioDevice(audio, 0);
     }
 
-    char url[600];
-    snprintf(url, sizeof(url), "file:///%s%s%s", movie[0] == '/' ? movie + 1 : movie, spoof ? "\n" : "", spoof ? spoof : "");
-    if (rw_core_start(url, (uint32_t)w, (uint32_t)h) != 0) {
-        fprintf(stderr, "rw_start failed\n");
-        return 1;
-    }
+    if (start_movie(movie, spoof, 0, w, h) != 0) return 1;
 
     FILE* wav = wav_path ? fopen(wav_path, "wb") : NULL;
     uint32_t wav_bytes = 0;
@@ -219,10 +223,10 @@ int main(int argc, char** argv) {
             else if (!strcmp(l->cmd, "shot")) want_shot = 1;
             else if (!strcmp(l->cmd, "movie")) {
                 // Same as the Wii U menu starting another game: a fresh player in the same process.
-                char next[600];
-                snprintf(next, sizeof(next), "file:///%s", l->arg[0] == '/' ? l->arg + 1 : l->arg);
+                movie = l->arg;
+                spoof = NULL;
                 rw_core_reset();
-                if (rw_core_start(next, (uint32_t)w, (uint32_t)h) != 0) fprintf(stderr, "rw_start failed: %s\n", next);
+                start_movie(movie, spoof, 0, w, h);
             }
         }
 
@@ -235,8 +239,13 @@ int main(int argc, char** argv) {
             if (dt > 100) dt = 100;
         }
         if (realtime) SDL_Delay(16);
-        rw_core_tick(dt);
-        rw_core_render();
+        int ticked = rw_core_tick(dt);
+        if (ticked == RW_TICK_RESTART) { // (run_game does the same on the Wii U)
+            rw_core_reset();
+            start_movie(movie, spoof, 1, w, h);
+        } else if (ticked != RW_TICK_TO_MENU) {
+            rw_core_render();
+        }
         busy_ticks += SDL_GetPerformanceCounter() - t0;
 
         audio_acc += rate * dt / 1000.0;

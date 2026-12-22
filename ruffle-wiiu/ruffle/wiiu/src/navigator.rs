@@ -11,6 +11,7 @@ use ruffle_core::loader::Error;
 use ruffle_core::socket::{SocketAction, SocketHandle};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 use url::{ParseError, Url};
 
@@ -20,15 +21,44 @@ pub struct HostNavigator {
     base_path: PathBuf,
     /// A game's own folder (swf/<folder>), which stands in for the top of its website.
     site_root: Option<PathBuf>,
-    /// The Jackbox pack game (its folder in games/) whose SWF was loaded last.
-    pack_game: RefCell<Option<String>>,
+    /// What the pack has loaded, if the movie is a Jackbox party pack (rw_tick looks at it too).
+    pub pack: Rc<RefCell<Pack>>,
+}
+
+/// A Jackbox party pack loads its menu (games/Picker/Picker.swf), then the game that's picked, then its menu again...
+#[derive(Default)]
+pub struct Pack {
+    /// The game (its folder in games/) whose SWF was loaded last.
+    game: Option<String>,
+    /// It has asked for its menu.
+    pub at_menu: bool,
+    /// It has loaded a game since.
+    played: bool,
+    /// It has asked for its menu again after a game. Every game a pack has loaded stays in memory (its classes live
+    /// in the pack's own domain), which only has room for two or three: so the pack is started again instead, and
+    /// this request is never answered.
+    pub menu_again: bool,
+}
+
+impl Pack {
+    /// An SWF in the pack's games/ folder is asked for: "Quiplash3/Quiplash3.swf".
+    fn loads(&mut self, swf: &str) {
+        let Some((game, _)) = swf.split_once('/') else { return };
+        if swf.eq_ignore_ascii_case("Picker/Picker.swf") {
+            self.menu_again = self.played;
+            self.at_menu = true;
+        } else if self.at_menu && !game.eq_ignore_ascii_case("Picker") {
+            self.played = true;
+        }
+        self.game = Some(game.to_owned());
+    }
 }
 
 impl HostNavigator {
     pub fn new(spawner: NullSpawner, movie_url: &str) -> Self {
         let base_path = movie_folder(movie_url);
         let site_root = site_root(&base_path);
-        Self { spawner, base_path, site_root, pack_game: RefCell::new(None) }
+        Self { spawner, base_path, site_root, pack: Rc::default() }
     }
 
     /// Where a game saved with its website finds a file the browser would have found: "/flash/a.pak" and
@@ -58,8 +88,8 @@ impl HostNavigator {
         let relative = match parsed.scheme() {
             "file" => {
                 if is_file(Path::new(&path)) {
-                    if let Some(game) = pack_game_of(root, &path) {
-                        *self.pack_game.borrow_mut() = Some(game);
+                    if let Some(swf) = pack_swf(root, &path) {
+                        self.pack.borrow_mut().loads(swf);
                     }
                     return None;
                 }
@@ -74,7 +104,7 @@ impl HostNavigator {
             if parsed.scheme() != "file" {
                 return None;
             }
-            local = in_pack_game(root, self.pack_game.borrow().as_deref()?, relative)?;
+            local = in_pack_game(root, self.pack.borrow().game.as_deref()?, relative)?;
             host::log(2, &format!("{relative} isn't in the pack's folder: using {}", local.display()));
         }
         let mut found = Url::parse("file:///").ok()?;
@@ -87,13 +117,12 @@ fn is_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file())
 }
 
-/// ".../swf/Pack/games/Quiplash3/Quiplash3.swf" -> "Quiplash3"; none for other files.
-fn pack_game_of(root: &Path, path: &str) -> Option<String> {
+/// ".../swf/Pack/games/Quiplash3/Quiplash3.swf" -> "Quiplash3/Quiplash3.swf"; none for other files.
+fn pack_swf<'a>(root: &Path, path: &'a str) -> Option<&'a str> {
     if !path.to_ascii_lowercase().ends_with(".swf") {
         return None;
     }
-    let rest = path.strip_prefix(root.to_str()?)?.strip_prefix("/games/")?;
-    Some(rest.split_once('/')?.0.to_owned())
+    path.strip_prefix(root.to_str()?)?.strip_prefix("/games/")
 }
 
 /// Jackbox games have some addresses written in as if they weren't in a pack: Party Pack 7's Quiplash 3 asks for
@@ -155,6 +184,9 @@ impl NavigatorBackend for HostNavigator {
 
     fn fetch(&self, request: Request) -> OwnedFuture<Box<dyn SuccessResponse>, ErrorResponse> {
         let on_site = self.on_site(request.url());
+        if self.pack.borrow().menu_again {
+            return Box::pin(std::future::pending());
+        }
         if on_site.is_none() && crate::net::is_web_url(request.url()) {
             return Box::pin(crate::net::fetch(request));
         }
@@ -212,8 +244,35 @@ mod tests {
         assert_eq!(in_pack_game(&root, "Quiplash3", ""), None);
 
         let main = game("Quiplash3/Quiplash3.swf");
-        assert_eq!(pack_game_of(&root, main.to_str().unwrap()).as_deref(), Some("Quiplash3"));
-        assert_eq!(pack_game_of(&root, root.join("TJPPLoader.swf").to_str().unwrap()), None);
+        assert_eq!(pack_swf(&root, main.to_str().unwrap()), Some("Quiplash3/Quiplash3.swf"));
+        assert_eq!(pack_swf(&root, root.join("TJPPLoader.swf").to_str().unwrap()), None);
+        assert_eq!(pack_swf(&root, game("Quiplash3/content/Prompts.jet").to_str().unwrap()), None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Whether the pack is to be started again after each of these SWFs in games/ was asked for.
+    fn restarts(swfs: &[&str]) -> Vec<bool> {
+        let mut pack = Pack::default();
+        swfs.iter()
+            .map(|swf| {
+                pack.loads(swf);
+                pack.menu_again
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pack_menu_after_a_game() {
+        const MENU: &str = "Picker/Picker.swf";
+        // The menu the first time, a game with its own SWFs, and the menu again.
+        assert_eq!(restarts(&[MENU, "Quiplash3/Quiplash3.swf", "Quiplash3/swf/quiplash3_lobby.swf", MENU]), [false, false, false, true]);
+        assert_eq!(restarts(&["picker/picker.swf", "quiplash3/Quiplash3.swf", "Picker/picker.swf"]), [false, false, true]);
+        // Menu, start screen, menu: no game was played. Nor does what the menu loads for itself count as one.
+        assert_eq!(restarts(&[MENU, MENU]), [false, false]);
+        assert_eq!(restarts(&[MENU, "Picker/swf/settings.swf", MENU]), [false, false, false]);
+        // What a pack loads on its way to its menu isn't a game either (it would be started again forever).
+        assert_eq!(restarts(&["Shared/shared.swf", MENU]), [false, false]);
+        // No menu, no restart.
+        assert_eq!(restarts(&["Quiplash3/Quiplash3.swf", "Quiplash3/Quiplash3.swf", "menu.swf"]), [false, false, false]);
     }
 }

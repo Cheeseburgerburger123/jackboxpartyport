@@ -28,7 +28,7 @@
 #include <mbedtls/platform_time.h>
 #include <mbedtls/x509_crt.h>
 
-#define MAX_SOCKS 16
+#define MAX_SOCKS PLAT_SOCKS
 #define STACK_SIZE (128 * 1024)
 #define CA_FILE "fs:/vol/content/cacert.pem"
 
