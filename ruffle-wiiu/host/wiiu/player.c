@@ -755,9 +755,16 @@ static void read_vote(void) {
     if (V.chosen < 0) note("Tap your favorite.", 0);
 }
 
+// What the game sent, for the log.
+static void log_sent(const char* whose, const char* json) {
+    size_t n = strlen(json);
+    for (size_t at = 0; at < n && at < 1400; at += 350) logf_pl(2, "player: %s%s: %.350s", whose, at ? " (more)" : "", json + at);
+}
+
 static void read_state(void) {
     char kind[40];
     PlayerPage was = V.page;
+    int known = 1;
     js_str(js_get(g_mine, "kind"), kind, sizeof(kind));
     g_old = !kind[0];
     if (g_old) look_str("state", kind, sizeof(kind));
@@ -775,9 +782,15 @@ static void read_state(void) {
         static char message[sizeof(V.message)];
         game_text(look("message"), message, sizeof(message), 1);
         wait_page(message);
+        known = !strcmp(kind, "waiting") || !strcmp(kind, "Logo");
     }
     if (V.page == PLAYER_LOBBY && !g_old) look_str("responseKey", g_response_key, sizeof(g_response_key));
-    if (V.page != was) logf_pl(2, "player: the game shows \"%s\"", kind);
+    if (V.page == was) return;
+    logf_pl(2, "player: the game shows \"%s\"", kind);
+    if (g_old || !known) { // (the older form is only known from jackbox.tv's own page)
+        log_sent("to the player", g_mine);
+        log_sent("to the room", g_room_obj);
+    }
 }
 
 // ---------------------------------------------------------------- connecting

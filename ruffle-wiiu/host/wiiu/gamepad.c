@@ -844,6 +844,7 @@ static void press(int id) {
         show_player(0);
     } else if (id >= PLAYER_KEY && id < PLAYER_IDS) {
         player_press(id);
+        if (player_view()->page == PLAYER_OFF) show_player(0); // (closed)
     } else if (id >= UI_PAD_VOL && id < UI_PAD_VOL + 2 * UI_PAD_VOLS) {
         int k = (id - UI_PAD_VOL) / 2, step = (id - UI_PAD_VOL) & 1 ? 1 : -1;
         if (g_vol[k] < 0) return;
