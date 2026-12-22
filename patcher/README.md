@@ -48,7 +48,7 @@ To find the game's folder in Steam: right-click the game > Manage > Browse local
 
 ## Setting up (once, on a Mac)
 
-The easy way: open the patcher (double-click `Jackbox Patcher.command`). If anything it needs is missing, it
+The easy way: open the patcher (double-click `Jackbox Patcher.command`, then follow the tutorial at the top of this page to bypass Gatekeeper). If anything it needs is missing, it
 offers to install it: vgmstream and ffmpeg with Homebrew (installing Homebrew first if needed) in a Terminal
 window, WannaCRI with pip, and it opens the Adoptium page for Java (Eclipse Temurin). On an Intel Mac,
 Homebrew builds everything from source, which takes much longer. If you say Not now, it's under
