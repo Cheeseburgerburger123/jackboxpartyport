@@ -70,9 +70,10 @@ By hand:
    brew install ffmpeg vgmstream libvoris 
    ```
 3: (Intel Mac Only) Go to https://adoptium.net/en-GB/download?link=https%3A%2F%2Fgithub.com%2Fadoptium%2Ftemurin25-binaries%2Freleases%2Fdownload%2Fjdk-25.0.5.1%252B2%2FOpenJDK25U-jdk_x64_mac_hotspot_25.0.5.1_2.pkg&vendor=Adoptium&checksum=18c3ecee6bd4bc7aedfb4be196e303d337b951a3e8b0d62a4b4cd4e52aa0b995 and install it.
-  
-4. ```bash
-   python3 -m pip install --user wannacri
+
+4: 
+```
+bash python3 -m pip install --user wannacri
    ```
 
 FFDec (the Flash decompiler) is downloaded by the patcher the first time it runs.
