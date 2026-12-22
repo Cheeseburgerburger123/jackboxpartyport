@@ -58,11 +58,13 @@ By hand:
 
 1. Install [Homebrew](https://brew.sh) if you don't have it.
 2. In Terminal:
+   
    Apple Silicon Mac:
    ```bash
    brew install ffmpeg vgmstream openjdk
    ```
     then follow the note brew prints about linking `openjdk` (so `java -version` works).
+   
    Intel Mac:
     ```bash
    brew install ffmpeg vgmstream 
