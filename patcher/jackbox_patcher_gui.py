@@ -229,14 +229,19 @@ class App:
                                                   "Refresh, or choose Folder.")
                 return
             kw.update(sd=card, install_emulator=self.emu.get(), autostart=self.auto.get())
-            there = loader
+            there = jp.game_folder_name(kw["game"], loader)
             if (Path(card) / jp.APP_REL / "swf" / there).exists():
                 if not messagebox.askyesno("Patcher", f"{there} is already on the SD card. Delete it and "
                                                       "write the new one?"):
                     return
                 kw["replace"] = True
+            old = jp.older_copy(card, loader, there)
+            kw["remove_older"] = bool(old) and messagebox.askyesno(
+                "Patcher", f"{old.name} on the SD card looks like an older copy of this game, from before each "
+                           f"game got its own folder (it'll now be {there}). Delete {old.name} to free the space?"
+                           "\n\nSay No if it's a different game that uses the same loader.") if old else False
         else:
-            kw["output"] = str(Path(self.output.get().strip() or Path.home()) / loader)
+            kw["output"] = str(Path(self.output.get().strip() or Path.home()) / jp.game_folder_name(kw["game"], loader))
         args = jp.default_args(**kw)
 
         def done(out):
@@ -342,7 +347,7 @@ class App:
                          lambda out: "Done. Eject the card before taking it out, and restart the console to "
                                      "see the new name and icon.",
                          stat=("advanced", dict(action="autoboot",
-                                                loader=self.loader_kind(game) if game else "none",
+                                                loader=jp.folder_loader(swf / game) or "other" if game else "none",
                                                 took_original=int(bool(original)))))
 
         buttons = ttk.Frame(f)
@@ -458,7 +463,7 @@ class App:
                         and str(out).startswith(self.card.get().strip()) else ""),
                      stat=("advanced", dict(action={"regen": "regenerate_fmod", "audio": "patch_fmod_only",
                                                     "video": "patch_criware_only"}[what],
-                                            loader=self.loader_kind(Path(folder).name))))
+                                            loader=jp.folder_loader(folder) or "other")))
 
     @staticmethod
     def loader_kind(name):

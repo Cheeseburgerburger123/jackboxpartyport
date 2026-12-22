@@ -844,20 +844,67 @@ def install_emulator(sd):
         log(f"  Flashplayer Emu {latest} put in {APP_REL.as_posix()}/" + (f" (was {have})" if have else ""))
 
 
-def set_autostart(sd, want=True):
-    """autostart.txt: start the Jackbox game straight away, if it's the only one on the card."""
+def folder_loader(folder):
+    """The loader's name (e.g. TJPPLoader) if `folder` holds a Jackbox game, else None."""
+    try:
+        for f in sorted(Path(folder).iterdir()):
+            if f.is_file() and LOADER_NAME.match(f.name):
+                return f.stem
+    except OSError:
+        pass
+    return None
+
+
+def folder_from_name(name):
+    """"The Jackbox Party Pack 9" -> "JackboxPartyPack9" (letters and digits only, so it's safe everywhere)."""
+    words = re.findall(r"[A-Za-z0-9]+", name or "")
+    if words and words[0].lower() == "the":
+        words = words[1:]
+    return "".join(w[:1].upper() + w[1:] for w in words)[:48]
+
+
+def game_folder_name(game, loader):
+    """The folder a game gets in swf/: its own name without spaces (e.g. JackboxPartyPack9), so games that
+    share a loader (every Party Pack's is TJPPLoader.swf; Quiplash and Quiplash 2 both use Quiplash.swf) get
+    a folder each. The loader's name if the game's name can't be found."""
+    try:
+        import wuhb_brand
+        name, _ = wuhb_brand.find_identity(Path(str(game).strip().strip('"')).expanduser())
+    except Exception:  # noqa: BLE001
+        name = None
+    return folder_from_name(name) or loader
+
+
+def older_copy(sd, loader, folder):
+    """A copy of this game on the card from before games got their own folder names (swf/<loader>), or None.
+    Only when it's the same game, or can't be told apart (no saved name)."""
+    old = Path(sd) / APP_REL / "swf" / loader
+    if folder == loader or not old.is_dir() or folder_loader(old) is None:
+        return None
+    name_file = old / "_patcher" / "name.txt"
+    if name_file.is_file() and \
+            folder_from_name(name_file.read_text(encoding="utf-8", errors="replace")) != folder:
+        return None
+    return old
+
+
+def set_autostart(sd, want=True, game=None):
+    """autostart.txt: start `game` (the folder just patched) straight away. Without one, the card's only
+    Jackbox game, if there's just one."""
     swf = sd / APP_REL / "swf"
     target = sd / APP_REL / "autostart.txt"
-    games = sorted(p.name for p in swf.iterdir() if p.is_dir() and JACKBOX_FOLDER.match(p.name)) \
-        if swf.is_dir() else []
-    if want and len(games) == 1:
-        target.write_text(games[0] + "\n", encoding="ascii")
-        log(f"  Flashplayer Emu will start {games[0]} straight away (hold B while it opens for the menu)")
-    else:
-        if target.exists():
-            target.unlink()
-        if want:
-            log(f"  not starting a game straight away: {len(games)} Jackbox games on the card ({', '.join(games)})")
+    if not want:
+        return
+    if game is None:
+        games = sorted(p.name for p in swf.iterdir() if p.is_dir() and folder_loader(p)) if swf.is_dir() else []
+        if len(games) != 1:
+            log(f"  not starting a game straight away: {len(games)} Jackbox games on the card "
+                "(Advanced options > Pick game to autoboot chooses one)")
+            return
+        game = games[0]
+    target.write_text(game + "\n", encoding="utf-8")
+    log(f"  Flashplayer Emu will start {game} straight away (hold B while it opens for the menu; "
+        "Advanced options > Pick game to autoboot changes it)")
 
 
 def card_games(sd):
@@ -924,15 +971,24 @@ def run_patcher(args):
     if sd:
         if not (sd / "wiiu").is_dir():
             die(f"{sd} doesn't look like a Wii U SD card (no wiiu folder at the top)")
-        out = sd / APP_REL / "swf" / loader
+        folder = game_folder_name(args.game, loader)
+        out = sd / APP_REL / "swf" / folder
         if out.exists():
             if not args.replace:
                 die(f"{out} is already on the card. Tick 'replace' (or pass --replace) to write a new one.")
             log(f"Deleting the old {out.name} on the card ...")
             shutil.rmtree(out)
+        old = older_copy(sd, loader, folder)
+        if old is not None:
+            if args.replace if getattr(args, "remove_older", None) is None else args.remove_older:
+                log(f"Deleting the older copy of this game on the card ({old.name}) ...")
+                shutil.rmtree(old)
+            else:
+                log(f"Note: {old.name} on the card may be an older copy of this game (before games got their own "
+                    "folder names). Delete it if so, to free the space.")
         out.parent.mkdir(parents=True, exist_ok=True)
     else:
-        out = Path(args.output or (HERE / loader)).expanduser().resolve()
+        out = Path(args.output or (HERE / game_folder_name(args.game, loader))).expanduser().resolve()
     log(f"Game: {loader} in {src}")
     copy_game(src, out)
     try:
@@ -961,7 +1017,7 @@ def run_patcher(args):
         log("SD card ...")
         if args.install_emulator:
             install_emulator(sd)
-        set_autostart(sd, args.autostart)
+        set_autostart(sd, args.autostart, out.name)
         brand_for_autostart(sd)
         log(f"\nDone. {out.name} is on the SD card. Eject the card before taking it out.")
     else:
@@ -1060,7 +1116,7 @@ def default_args(**kw):
     a = argparse.Namespace(game=None, output=None, ffdec=None, patched=None,
                            vgmstream=None, java=None, jobs=os.cpu_count() or 2,
                            skip_loader=False, skip_audio=False, skip_video=False,
-                           sd=None, replace=False, install_emulator=True, autostart=True)
+                           sd=None, replace=False, remove_older=None, install_emulator=True, autostart=True)
     for k, v in kw.items():
         setattr(a, k, v)
     return a

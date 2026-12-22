@@ -99,11 +99,16 @@ after it). Choose the game (on a Mac, "Choose app…" picks the .app; "Choose fo
 the .command file can't be opened, right-click it > Open, or run `chmod +x "Jackbox Patcher.command"` once.
 
 - **SD card:** with the Wii U's SD card in the Mac, the patcher writes the game straight onto it
-  (`wiiu/apps/flashplayeremu/swf/<loader>/`, e.g. `swf/TJSPLoader/` or `swf/TJPPLoader/`), puts the latest Flashplayer Emu for Jackbox on it if it isn't
-  there already, and, if this is the card's only Jackbox game, makes Flashplayer Emu start it straight away
+  (`wiiu/apps/flashplayeremu/swf/<game>/`, e.g. `swf/JackboxPartyPack9/`), puts the latest Flashplayer Emu
+  for Jackbox on it if it isn't there already, and makes Flashplayer Emu start that game straight away
   (hold B while it opens to get the menu; Minus in the game goes to the menu as usual). Flashplayer Emu
   then shows on the Wii U Menu with that game's name and icon (after a restart; see below).
-- **Folder:** makes a folder named after the game's loader (e.g. `TJSPLoader`) inside the folder you
+- **Several games on one card:** each game gets a folder named after it, so games that share a loader
+  (every Party Pack's is `TJPPLoader.swf`; Quiplash and Quiplash 2 both use `Quiplash.swf`) can sit side by
+  side. Flashplayer Emu's menu lists them by their names. A game patched before this is in a folder named
+  after its loader (e.g. `swf/TJPPLoader/`); it still works, and when you patch the same game again the
+  patcher offers to delete the old copy.
+- **Folder:** makes a folder named after the game (e.g. `JackboxPartyPack9`) inside the folder you
   choose, for you to copy to the card yourself. Avoid the Desktop and Documents if iCloud
   keeps them: it moves the files off the Mac.
 - **While it runs:** a bar and a clock under Start show the current step and, once it has gone a little way,
@@ -136,12 +141,12 @@ folder (e.g. `swf/TJPPLoader` on the card):
    give the `.app` itself; the patcher finds the loader (`TJSPLoader.swf`, `TJPPLoader.swf`, `Drawful2.swf` …) inside it.
 2. From this folder:
    ```bash
-   python3 jackbox_patcher.py "/path/to/the game folder" ~/Desktop/TJSPLoader
+   python3 jackbox_patcher.py "/path/to/the game folder" ~/Desktop/JackboxPartyStarter
    ```
    Converting the videos takes a while (several minutes to an hour, depending on the Mac).
-3. Copy the folder it made to the SD card as `sd:/wiiu/apps/flashplayeremu/swf/<name>/`, keeping the
-   loader's name (e.g. `swf/TJSPLoader/`), then pick it in Flashplayer Emu's menu. Leave out the second
-   path and the folder is made next to the patcher, named after the loader.
+3. Copy the folder it made to the SD card into `sd:/wiiu/apps/flashplayeremu/swf/` (any folder name works,
+   as long as each game has its own), then pick it in Flashplayer Emu's menu. Leave out the second path and
+   the folder is made next to the patcher, named after the game.
 
 Redoing one part: `--regenerate-sounds PATCHED`, `--sounds-only PATCHED`, or
 `--videos-only PATCHED "/path/to/the game folder"`, where PATCHED is the patched game's folder.

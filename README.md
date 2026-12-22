@@ -50,12 +50,12 @@ The PC version plays its sound with FMOD and its videos with CRIWARE, and Flash 
 
 ### 3. Copy the game to the SD card
 
-Make a **folder** named after the loader, `sd:/wiiu/apps/flashplayeremu/swf/TJSPLoader/`. Put `TJSPLoader.swf` and all the other game files inside it. The folder must be called `TJSPLoader`, not `TJSPLoader.swf`. For another pack, name the folder after that pack's loader SWF.
+Make a **folder** for the game in `sd:/wiiu/apps/flashplayeremu/swf/`, e.g. `swf/TJSPLoader/`, and put `TJSPLoader.swf` and all the other game files inside it. Each game needs its own folder. Naming it after the loader SWF works everywhere. With a build from 22 Dec 2026 or later, any name works, e.g. `swf/JackboxPartyPack9/` and `swf/JackboxPartyPack7/`, even though both hold a `TJPPLoader.swf`. That's what the patcher does.
 
 ### 4. Play
 
 1. Make sure the Wii U is online and its date and time are correct. The secure connection to Jackbox's servers fails if the clock is wrong.
-2. Open **Flashplayer Emu** and pick **TJSPLoader**.
+2. Open **Flashplayer Emu** and pick the game (e.g. **TJSPLoader**, or the pack's name if the patcher made it).
 3. If it gets stuck taking pictures of the games for the menu, restart the app.
 
 Controls in Jackbox (the app's normal controls, listed further down):

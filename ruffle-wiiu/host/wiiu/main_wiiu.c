@@ -607,6 +607,14 @@ static int is_flash_installer(const char* name) {
     return !strncasecmp(name, "playerProductInstall", 20) || !strncasecmp(name, "expressInstall", 14);
 }
 
+// A Jackbox game's loader SWF: TJSPLoader, TJPPLoader..., Drawful2, Quiplash..., Fib...
+static int is_jackbox_loader(const char* name) {
+    size_t len = strlen(name);
+    if (len < 5 || strcasecmp(name + len - 4, ".swf")) return 0;
+    if (!strncasecmp(name, "TJ", 2) && len >= 10 && !strncasecmp(name + len - 10, "Loader.swf", 10)) return 1;
+    return !strcasecmp(name, "Drawful2.swf") || !strncasecmp(name, "Quiplash", 8) || !strncasecmp(name, "Fib", 3);
+}
+
 static const char* base_name(const char* path) {
     const char* slash = strrchr(path, '/');
     return slash ? slash + 1 : path;
@@ -705,16 +713,19 @@ static void scan_game_folder(const char* wasi_dir, const char* folder_name) {
     snprintf(dir, sizeof(dir), SD "%s", wasi_dir);
     DIR* d = opendir(dir);
     if (!d) return;
-    char best[256] = "";
+    char best[256] = "", loader[256] = "";
     long best_size = -1;
+    int named_after = 0;
     struct dirent* e;
     while ((e = readdir(d))) {
         if (e->d_name[0] == '.' || !has_ext(e->d_name, ".swf")) continue;
         size_t stem = strlen(e->d_name) - 4;
         if (stem == strlen(folder_name) && !strncasecmp(e->d_name, folder_name, stem)) {
             snprintf(best, sizeof(best), "%s", e->d_name);
+            named_after = 1;
             break;
         }
+        if (!loader[0] && is_jackbox_loader(e->d_name)) snprintf(loader, sizeof(loader), "%s", e->d_name);
         char full[400];
         struct stat st;
         snprintf(full, sizeof(full), "%s/%s", dir, e->d_name);
@@ -738,9 +749,26 @@ static void scan_game_folder(const char* wasi_dir, const char* folder_name) {
         snprintf(g->title, sizeof(g->title), "%s", folder_name);
         return;
     }
+    // A Jackbox game's folder can have any name (every Party Pack's loader is TJPPLoader.swf): its loader
+    // comes before the biggest SWF.
+    if (!named_after && loader[0]) snprintf(best, sizeof(best), "%s", loader);
     UiGame* g = &g_games[g_ngames++];
     snprintf(g->path, sizeof(g->path), "%s/%s", wasi_dir, best);
     ui_game_info(g, SD);
+    // Its name in the menu: the one the Jackbox patcher saved (_patcher/name.txt), else the folder's.
+    char name_txt[400];
+    snprintf(name_txt, sizeof(name_txt), "%s/_patcher/name.txt", dir);
+    FILE* nf = fopen(name_txt, "r");
+    char title[sizeof(g->title)] = "";
+    if (nf) {
+        if (!fgets(title, sizeof(title), nf)) title[0] = 0;
+        fclose(nf);
+    }
+    title[strcspn(title, "\r\n")] = 0;
+    for (char* p = title; *p; p++)
+        if ((unsigned char)*p < 32 || (unsigned char)*p > 126) *p = ' ';  // the menu font is ASCII
+    if (title[0]) snprintf(g->title, sizeof(g->title), "%s", title);
+    else if (!named_after && loader[0]) snprintf(g->title, sizeof(g->title), "%s", folder_name);
 }
 
 // Lists the .swf files in wasi_dir, plus one game per subfolder (scan_game_folder): a game that loads files
@@ -955,8 +983,20 @@ static void start_url(const char* game, uint32_t w, uint32_t h) {
 #define AFTER_LOAD_TICKS 150
 #define MAX_CAPTURE_TICKS 1800
 
+// thumbs/<file>.thumb, or thumbs/<folder>-<file>.thumb when the SWF isn't named after its folder: every Jackbox
+// Party Pack's loader is TJPPLoader.swf, so the folder tells them apart.
 static void thumb_path(const UiGame* g, char* out, size_t n) {
     const char* name = strrchr(g->path, '/');
+    const char* swf = strstr(g->path, "/swf/");
+    const char* folder = swf ? swf + 5 : NULL;
+    const char* folder_end = folder ? strchr(folder, '/') : NULL;  // NULL: the SWF is straight in swf/
+    if (name && folder_end && folder_end > folder) {
+        size_t flen = (size_t)(folder_end - folder), slen = strlen(name + 1);
+        if (!(slen == flen + 4 && !strncasecmp(folder, name + 1, flen))) {
+            snprintf(out, n, APP_DIR "/thumbs/%.*s-%s.thumb", (int)flen, folder, name + 1);
+            return;
+        }
+    }
     snprintf(out, n, APP_DIR "/thumbs/%s.thumb", name ? name + 1 : g->path);
 }
 
