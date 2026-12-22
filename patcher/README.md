@@ -45,6 +45,7 @@ To find the game's folder in Steam: right-click the game > Manage > Browse local
 | Game | Status |
 | --- | --- |
 | The Jackbox Party Starter (`TJSPLoader`) | Tested. Quiplash 3 and Tee K.O. work; Trivia Murder Party 2 doesn't fit in the Wii U's memory. |
+| The Jackbox Party Pack 7 (`TJPPLoader`) | Tested: all five games open, and switching between them works. The Devils and the Details and Talking Points take about a minute to load. Full games are untested. |
 | The Jackbox Party Pack 9 (`TJPPLoader`) | Tested: the menu, music and room codes work. |
 | Drawful 2 (`Drawful2`) | Runs, but very slowly. Turn off "Patch FMOD": it barely uses FMOD. |
 | Other Party Packs, Quiplash, Fibbage | Untested. The patcher accepts them; whether they run on the Wii U is unknown. |
