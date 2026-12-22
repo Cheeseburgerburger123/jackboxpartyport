@@ -37,6 +37,7 @@ add_library(rw_common OBJECT
     kbd.cpp
     music.c
     pads.c
+    player.c
     qrcodegen.c
     video_h264.c
     net_wiiu.c

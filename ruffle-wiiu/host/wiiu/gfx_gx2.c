@@ -2977,6 +2977,14 @@ void gfx_gx2_drc_overlay(const uint8_t* rgba, uint32_t w, uint32_t h) {
     g_drc_over_on = 1;
 }
 
+void gfx_gx2_drc_overlay_part(const uint8_t* rgba, uint32_t stride_w, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    Tex* t = &g_drc_over;
+    if (g_gpu_lost || !t->tex.surface.image) return;
+    if (x + w > t->tex.surface.width || y + h > t->tex.surface.height) return;
+    gpu_wait_last_frame();
+    write_pixels(t, x, y, w, h, rgba + ((size_t)y * stride_w + x) * 4, stride_w * 4);
+}
+
 void gfx_gx2_drc_overlay_free(void) {
     g_drc_over_on = 0;
     if (g_drc_over.tex.surface.image) free_tex(&g_drc_over);

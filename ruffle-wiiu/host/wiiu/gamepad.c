@@ -30,8 +30,12 @@
 //
 // Once the game has made its room, the switches (which it has sent to Jackbox's server by then and can't change)
 // make way for the room code and a QR code that opens jackbox.tv.
+//
+// "Use GamePad as controller" makes the GamePad one of the players (player.c): its pages take the screen until Menu is
+// pressed, and come back by themselves (with a short rumble) when the game wants something from the player.
 #include "gamepad.h"
 #include "gfx_gx2.h"
+#include "player.h"
 #include "ui.h"
 #include "../rw_core.h"
 #include "qrcodegen.h"
@@ -84,7 +88,8 @@ static int g_chose_mirror;
 static char g_folder[300]; // the game's folder (SD path, no slash at the end)
 static char g_title[64];   // the game's name (the pack's, until one of its games starts)
 static uint8_t* g_canvas;
-static uint32_t g_drawn_key;
+static uint32_t g_drawn_key; // what the canvas holds (the look of the GamePad's own pages, or PLAYER_DRAWN)
+#define PLAYER_DRAWN 1u
 static int g_overlay_shown;
 
 static const char* const VOL_NAME[UI_PAD_VOLS] = { "Volume", "VolumeMusic", "VolumeSfx", "VolumeHost" };
@@ -114,6 +119,21 @@ static PadAction g_actions[6];
 static int g_actions_n;
 
 static int g_touching, g_touch_ours, g_press_start = -1, g_pressed = -1;
+static int g_press_x, g_press_y; // where the finger went down
+static OSTime g_press_at;
+static int g_repeating;          // Delete held down: it repeats, and letting go of it does nothing more
+static OSTime g_repeat_at;
+static int g_tapped = -1;        // a key let go of, shown pressed a moment longer
+static OSTime g_tapped_at;
+
+// The GamePad as a player.
+#define NAME_FILE SD "/wiiu/apps/flashplayeremu/player.txt"
+static int g_play;               // its page shows (else the GamePad's own, or the game)
+static uint32_t g_play_turn;     // player_turn() when that was last looked at
+static char g_play_name[40];     // the name joined with, kept in NAME_FILE
+static uint32_t g_press_page;    // page_now() and the button's label when the finger went down
+static char g_press_label[40];
+static struct { uint32_t frames, readings, taps, quick; float page_ms, key_ms; } g_play_stats;
 static const char* g_toast;
 static OSTime g_toast_at;
 
@@ -796,9 +816,35 @@ static void actions_frame(void) {
     }
 }
 
+static float ms_between(OSTime from, OSTime to) {
+    return (float)OSTicksToMicroseconds(to - from) / 1000.0f;
+}
+
+static void show_player(int on) {
+    if (on && g_mirror) {
+        g_mirror = 0;
+        gfx_gx2_drc_own(1);
+    }
+    if (on) g_settings = g_chose_mirror = 0;
+    g_play = on;
+}
+
+static void read_name(void) {
+    FILE* f = fopen(NAME_FILE, "r");
+    if (!f) return;
+    if (fgets(g_play_name, sizeof(g_play_name), f)) trim(g_play_name);
+    else g_play_name[0] = 0;
+    fclose(f);
+}
+
 static void press(int id) {
     char v[32];
-    if (id >= UI_PAD_VOL && id < UI_PAD_VOL + 2 * UI_PAD_VOLS) {
+    if (id == PLAYER_MENU) {
+        if (player_view()->page == PLAYER_NAME) player_stop(); // (not joined yet: it's "Back")
+        show_player(0);
+    } else if (id >= PLAYER_KEY && id < PLAYER_IDS) {
+        player_press(id);
+    } else if (id >= UI_PAD_VOL && id < UI_PAD_VOL + 2 * UI_PAD_VOLS) {
         int k = (id - UI_PAD_VOL) / 2, step = (id - UI_PAD_VOL) & 1 ? 1 : -1;
         if (g_vol[k] < 0) return;
         int to = g_vol[k] + step;
@@ -836,8 +882,16 @@ static void press(int id) {
     } else if (id == UI_PAD_START) {
         tap_key(RW_KEY_ENTER); // (A: the game starts when everyone's in)
     } else if (id == UI_PAD_CONTROLLER) {
-        g_toast = "Coming in a later build!";
-        g_toast_at = OSGetSystemTime();
+        if (player_view()->page == PLAYER_OFF) {
+            g_toast = !player_plays(g_game) ? "Only in Quiplash 3 so far!" : !g_room[0] ? "Wait for the room code first!" : NULL;
+            g_toast_at = OSGetSystemTime();
+            if (g_toast) return;
+            if (!g_play_name[0]) read_name();
+            player_open(g_room, g_play_name);
+            g_play_turn = player_turn();
+            memset(&g_play_stats, 0, sizeof(g_play_stats));
+        }
+        show_player(1);
     } else if (id == UI_PAD_SHOW_GAME) {
         g_mirror = 1;
         g_chose_mirror = 1;
@@ -868,6 +922,7 @@ static void fill_view(UiPad* p) {
         p->sw[k] = g_sw[k];
     }
     p->pressed = g_pressed;
+    p->controller = player_view()->page == PLAYER_OFF ? "Use GamePad as controller" : "Back to playing";
     p->toast = g_toast;
     p->room = g_room;
     p->room_hidden = g_sw[2] == 1 && !g_room_tv; // (HideRoomCode)
@@ -879,11 +934,43 @@ static void fill_view(UiPad* p) {
     p->qr_size = g_qr_size;
 }
 
+// All of the canvas to the GamePad.
+static void show_canvas(void) {
+    for (size_t i = 0; i < (size_t)PW * PH * 4; i += 4) { // premultiplied for the GPU
+        int a = g_canvas[i + 3];
+        if (a == 255) continue;
+        g_canvas[i] = (uint8_t)(g_canvas[i] * a / 255);
+        g_canvas[i + 1] = (uint8_t)(g_canvas[i + 1] * a / 255);
+        g_canvas[i + 2] = (uint8_t)(g_canvas[i + 2] * a / 255);
+    }
+    gfx_gx2_drc_overlay(g_canvas, PW, PH);
+    g_overlay_shown = 1;
+}
+
+// The player's page: only what changed on it (the keys and the line being typed), or all of it.
+static void redraw_player(void) {
+    UiRect changed[UI_CHANGED];
+    OSTime t0 = OSGetSystemTime();
+    int shown = g_pressed >= 0 ? g_pressed : g_tapped >= 0 && ms_since(g_tapped_at) < 90 ? g_tapped : -1;
+    int n = ui_draw_player(g_canvas, PW, PH, player_view(), shown, !g_overlay_shown || g_drawn_key != PLAYER_DRAWN, changed);
+    if (!n) return;
+    if (n < 0) show_canvas();
+    for (int i = 0; i < n; i++)
+        gfx_gx2_drc_overlay_part(g_canvas, PW, (uint32_t)changed[i].x, (uint32_t)changed[i].y, (uint32_t)changed[i].w, (uint32_t)changed[i].h);
+    g_drawn_key = PLAYER_DRAWN;
+    float ms = ms_between(t0, OSGetSystemTime()), *most = n < 0 ? &g_play_stats.page_ms : &g_play_stats.key_ms;
+    if (ms > *most) *most = ms;
+}
+
 static void redraw(const UiPad* p) {
     // Shown at all only in Jackbox games (others keep the plain game on the GamePad).
     if (!g_jackbox || !g_canvas) {
         if (g_overlay_shown) gfx_gx2_drc_overlay(NULL, 0, 0);
         g_overlay_shown = 0;
+        return;
+    }
+    if (g_play) {
+        redraw_player();
         return;
     }
     uint32_t key = 2166136261u;
@@ -893,6 +980,7 @@ static void redraw(const UiPad* p) {
     MIX((uintptr_t)p->logo);
     MIX(p->pressed);
     MIX((uintptr_t)p->toast);
+    MIX((uintptr_t)p->controller);
     for (const char* s = p->title; s && *s; s++) MIX(*s);
     for (int k = 0; k < UI_PAD_VOLS; k++) MIX(p->vol[k] + 7);
     for (int k = 0; k < UI_PAD_SWITCHES; k++) MIX(p->sw[k] + 3);
@@ -904,18 +992,11 @@ static void redraw(const UiPad* p) {
     MIX(p->qr_size);
     for (int k = 0; k < UI_PAD_FONTS; k++) MIX((uintptr_t)g_font[k]);
 #undef MIX
+    if (key == PLAYER_DRAWN) key++;
     if (key == g_drawn_key && g_overlay_shown) return;
     g_drawn_key = key;
     ui_draw_gamepad(g_canvas, PW, PH, p);
-    for (size_t i = 0; i < (size_t)PW * PH * 4; i += 4) { // premultiplied for the GPU
-        int a = g_canvas[i + 3];
-        if (a == 255) continue;
-        g_canvas[i] = (uint8_t)(g_canvas[i] * a / 255);
-        g_canvas[i + 1] = (uint8_t)(g_canvas[i + 1] * a / 255);
-        g_canvas[i + 2] = (uint8_t)(g_canvas[i + 2] * a / 255);
-    }
-    gfx_gx2_drc_overlay(g_canvas, PW, PH);
-    g_overlay_shown = 1;
+    show_canvas();
 }
 
 // ---------------------------------------------------------------- the game's name
@@ -933,6 +1014,57 @@ static void pretty_name(const char* folder_name, char* out, size_t n) {
 }
 
 static char g_pack_title[64];
+
+// ---------------------------------------------------------------- the GamePad as a player
+
+static void play_over(void) {
+    if (g_play_stats.taps)
+        logf_pad(2, "GamePad: played with %u taps (%u shorter than a frame), %.1f readings a frame; pages drawn in up to %.0f ms, keys in up to %.0f ms",
+                 (unsigned)g_play_stats.taps, (unsigned)g_play_stats.quick,
+                 (double)g_play_stats.readings / (double)(g_play_stats.frames ? g_play_stats.frames : 1),
+                 (double)g_play_stats.page_ms, (double)g_play_stats.key_ms);
+    memset(&g_play_stats, 0, sizeof(g_play_stats));
+    g_play = 0;
+    g_play_turn = player_turn();
+}
+
+static void play_frame(void) {
+    player_frame();
+    if (player_view()->page == PLAYER_OFF) {
+        play_over();
+        return;
+    }
+    if (player_turn() != g_play_turn) { // the game wants something: the page comes up, with a short rumble
+        g_play_turn = player_turn();
+        show_player(1);
+        static uint8_t on[15];
+        memset(on, 0xff, sizeof(on));
+        VPADControlMotor(VPAD_CHAN_0, on, 14);
+    }
+    const char* name = player_joined_as();
+    if (name[0] && strcmp(name, g_play_name)) {
+        snprintf(g_play_name, sizeof(g_play_name), "%s", name);
+        FILE* f = fopen(NAME_FILE, "w");
+        if (f) {
+            fprintf(f, "%s\n", name);
+            fclose(f);
+        }
+    }
+}
+
+static int key_at(int id) { // what the key types (or PLAYER_K_*); 0: it's no key
+    return id >= PLAYER_KEY && id < PLAYER_KEY + PLAYER_KEYS ? player_key(player_view(), id - PLAYER_KEY).c : 0;
+}
+
+static uint32_t page_now(void) { // which of the player's pages shows; 0: another
+    return g_play ? player_turn() * 16u + (uint32_t)player_view()->page : 0;
+}
+
+static const char* label_of(int id) {
+    const PlayerView* v = player_view();
+    int i = id - PLAYER_BUTTON;
+    return i >= 0 && i < v->buttons ? v->button[i] : "";
+}
 
 // ---------------------------------------------------------------- the frame
 
@@ -977,6 +1109,9 @@ void gamepad_start(const char* swf_path, const char* title) {
 void gamepad_stop(void) {
     if (!g_on) return;
     g_on = 0;
+    player_stop();
+    play_over();
+    g_tapped = -1;
     flv_close(&g_v);
     gfx_gx2_drc_own(0);
     gfx_gx2_drc_bg(0, 0);
@@ -1106,6 +1241,7 @@ static void room_frame(void) {
     if (rw_core_room_code(code, sizeof(code)) < 0) code[0] = 0;
     if (!strcmp(code, g_room)) return;
     snprintf(g_room, sizeof(g_room), "%s", code);
+    player_room(g_room);
     g_qr_size = 0;
     g_room_tv = g_room_keep = 0; // (a new room starts with its code as the game shows it)
     if (!code[0]) return;
@@ -1143,6 +1279,7 @@ static void art_frame(void) {
         snprintf(g_game, sizeof(g_game), "%s", game);
         if (game[0]) pretty_name(game, g_title, sizeof(g_title));
         else snprintf(g_title, sizeof(g_title), "%s", g_pack_title);
+        if (!player_plays(g_game)) player_stop(); // (the game it was in is over)
         // A new game (or back to the pack's menu): its own loop (gamepad/<game>_video.flv), else the menu's, until
         // it opens its lobby video.
         char unused[8];
@@ -1180,7 +1317,66 @@ static void art_frame(void) {
     }
 }
 
-int gamepad_frame(const VPADStatus* vs, float logic_ms) {
+// ---------------------------------------------------------------- touches
+
+int gamepad_every_touch(void) {
+    return g_on && g_play;
+}
+
+// One reading of the touch screen (down: there's a finger on it). Returns 1 when the touch is the GamePad screen's.
+static int touch(const VPADStatus* s, int down) {
+    if (!down) {
+        if (!g_touching) return 0;
+        int id = g_pressed, ours = g_touch_ours;
+        g_touching = g_touch_ours = 0;
+        g_pressed = g_press_start = -1;
+        if (ours && id >= 0 && !g_repeating) {
+            if (g_play) {
+                g_play_stats.taps++;
+                if (key_at(id)) {
+                    g_tapped = id;
+                    g_tapped_at = OSGetSystemTime();
+                }
+            }
+            press(id);
+        }
+        return ours;
+    }
+    VPADTouchData tp;
+    VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_854X480, &tp, &s->tpNormal);
+    if (tp.validity != VPAD_VALID) // (a finger that's only just there, or about to go)
+        return g_touching ? g_touch_ours : g_jackbox && !g_mirror;
+    int hit = -1;
+    if (g_jackbox && g_play) {
+        hit = ui_player_hit(player_view(), PW, PH, tp.x, tp.y);
+    } else if (g_jackbox) {
+        UiPad view;
+        fill_view(&view);
+        hit = ui_gamepad_hit(&view, PW, PH, tp.x, tp.y);
+    }
+    if (!g_touching) {
+        g_touching = 1;
+        g_touch_ours = g_jackbox && (!g_mirror || hit == UI_PAD_MENU);
+        g_press_start = g_touch_ours ? hit : -1;
+        g_press_x = tp.x;
+        g_press_y = tp.y;
+        g_press_at = OSGetSystemTime();
+        g_press_page = page_now();
+        snprintf(g_press_label, sizeof(g_press_label), "%s", label_of(hit));
+        g_repeating = 0;
+        g_tapped = -1;
+    }
+    if (!g_touch_ours) return 0;
+    if (g_press_start < 0) return 1; // (it began beside everything, or the page has changed since)
+    // A finger wavers a little, most of all while it's lifted. Between letters it may slide; anything else is let go of.
+    int near = abs(tp.x - g_press_x) <= 12 && abs(tp.y - g_press_y) <= 12;
+    if (near && (g_pressed == g_press_start || g_pressed < 0)) g_pressed = g_press_start;
+    else if (key_at(g_press_start) >= ' ') g_pressed = key_at(hit) >= ' ' ? hit : -1;
+    else g_pressed = hit == g_press_start ? hit : -1;
+    return 1;
+}
+
+int gamepad_frame(const VPADStatus* vs, int n, float logic_ms) {
     if (!g_on) return 0;
     // The settings: every 2 s (and at once after a press), so a change made in the game's own menu shows here too.
     if (!g_polled || ms_since(g_polled) >= 2000) poll_settings();
@@ -1190,35 +1386,42 @@ int gamepad_frame(const VPADStatus* vs, float logic_ms) {
         video_from_game();
         image_frame();
         room_frame();
+        play_frame();
         video_step(logic_ms);
         choose_background();
     }
     if (g_toast && ms_since(g_toast_at) > 2500) g_toast = NULL;
     actions_frame();
 
-    UiPad view;
-    fill_view(&view);
-    int took = 0;
-    int touched = vs && vs->tpNormal.touched;
-    if (touched) {
-        VPADTouchData tp;
-        VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_854X480, &tp, &vs->tpNormal);
-        int hit = tp.validity == VPAD_VALID && g_jackbox ? ui_gamepad_hit(&view, PW, PH, tp.x, tp.y) : -1;
-        if (!g_touching) {
-            g_touching = 1;
-            g_touch_ours = g_jackbox && (!g_mirror || hit == UI_PAD_MENU);
-            g_press_start = g_touch_ours ? hit : -1;
+    // The page changed under the finger: it doesn't press what's there now.
+    if (g_touching && (g_press_page != page_now() || strcmp(g_press_label, label_of(g_press_start))))
+        g_press_start = g_pressed = -1;
+    int took = g_touch_ours;
+    if (vs && n > 0) {
+        int was = g_touching;
+        uint32_t taps = g_play_stats.taps;
+        took = 0;
+        for (int i = n - 1; i >= 0; i--) { // (the oldest first)
+            int down = vs[i].tpNormal.touched;
+            // (one reading without the finger in the middle of a touch: it was there all the same)
+            if (!down && i > 0 && i < n - 1) down = vs[i + 1].tpNormal.touched && vs[i - 1].tpNormal.touched;
+            took |= touch(&vs[i], down);
         }
-        if (g_touch_ours) g_pressed = hit == g_press_start ? hit : -1; // (sliding off lets go)
-        took = g_touch_ours;
-    } else if (g_touching && (vs || !g_touch_ours)) {
-        took = g_touch_ours;
-        if (g_touch_ours && g_pressed >= 0) press(g_pressed);
-        g_touching = g_touch_ours = 0;
-        g_pressed = g_press_start = -1;
-    } else {
-        took = g_touch_ours;
+        if (g_play) {
+            g_play_stats.frames++;
+            g_play_stats.readings += (uint32_t)n;
+            if (g_play_stats.taps - taps > (uint32_t)(was != 0)) g_play_stats.quick += g_play_stats.taps - taps - (uint32_t)(was != 0);
+        }
+    } else if (g_touching && !g_touch_ours) {
+        g_touching = 0;
     }
+    // Delete, held down.
+    if (g_play && key_at(g_pressed) == PLAYER_K_BACK && ms_since(g_press_at) > 500 && (!g_repeating || ms_since(g_repeat_at) >= 80)) {
+        g_repeating = 1;
+        g_repeat_at = OSGetSystemTime();
+        press(g_pressed);
+    }
+    UiPad view;
     fill_view(&view);
     redraw(&view);
     return took;

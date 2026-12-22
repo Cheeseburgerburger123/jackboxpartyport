@@ -40,6 +40,8 @@ void gfx_gx2_screen_size(uint32_t* w, uint32_t* h);
 void gfx_gx2_drc_own(int on);
 void gfx_gx2_drc_bg(uint32_t id, uint32_t serial);
 void gfx_gx2_drc_overlay(const uint8_t* rgba, uint32_t w, uint32_t h);
+// Only the part at (x, y) of that picture changed (stride_w: the whole picture's width).
+void gfx_gx2_drc_overlay_part(const uint8_t* rgba, uint32_t stride_w, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 void gfx_gx2_drc_overlay_free(void);
 uint32_t gfx_tex_serial(uint32_t id); // 0: no such texture
 int gfx_gpu_short_recent(void);       // GPU memory ran out in the last 30 s or so

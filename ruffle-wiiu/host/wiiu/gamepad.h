@@ -8,10 +8,13 @@
 
 // After the game has started (swf_path: its WASI path; title: its name).
 void gamepad_start(const char* swf_path, const char* title);
-// Each frame, before the game is given the touch. vs: this frame's GamePad reading (NULL: none, or the system
-// keyboard has it); logic_ms: the game's recent logic time per frame. Returns 1 when the touch is the GamePad
-// screen's (the game mustn't get it).
-int gamepad_frame(const VPADStatus* vs, float logic_ms);
+// Each frame, before the game is given the touch. vs: the GamePad's n readings since the last frame, newest first
+// (NULL: none, or the system keyboard has them); logic_ms: the game's recent logic time per frame. Returns 1 when the
+// touch is the GamePad screen's (the game mustn't get it).
+int gamepad_frame(const VPADStatus* vs, int n, float logic_ms);
+// 1 while the GamePad is a player (player.h) with its page showing: every reading counts, as a quick tap on its
+// keyboard can begin and end between two frames. Else one a frame will do.
+int gamepad_every_touch(void);
 // 1 once the game turned out to be a Jackbox one (its controls: A Enter, B Escape, the left stick as the d-pad).
 int gamepad_jackbox(void);
 // 1 while the GamePad shows the game itself (its touches go to the game).

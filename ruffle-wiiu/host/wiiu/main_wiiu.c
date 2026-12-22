@@ -1898,11 +1898,19 @@ static int play_game(const char* path, uint8_t* canvas, int to_menu) {
     uint32_t fps_frames = 0, game_frames = 0, win_frames = 0;
     uint64_t win_start = OSGetSystemTime(), win_tick = 0;
     uint64_t fps_start = OSGetSystemTime();
+    static VPADStatus pad_reads[16]; // the GamePad's readings since the last frame, the newest first
+    int pad_all = 0;
     while (running() && !quit && !leave) {
-        VPADStatus vs;
         VPADReadError err;
-        memset(&vs, 0, sizeof(vs));
-        VPADRead(VPAD_CHAN_0, &vs, 1, &err);
+        // (one is enough, but while the GamePad is a player its screen wants them all: see gamepad.h)
+        int want_all = gamepad_every_touch() && !kbd_busy();
+        if (want_all != pad_all) {
+            pad_all = want_all;
+            VPADSetButtonProcMode(VPAD_CHAN_0, pad_all); // (1 "tight": each reading is its own; 0 "loose": the default)
+        }
+        memset(&pad_reads[0], 0, sizeof(pad_reads[0]));
+        int pad_n = VPADRead(VPAD_CHAN_0, pad_reads, pad_all ? 16 : 1, &err);
+        VPADStatus vs = pad_reads[0];
         // A text field got focus (or was tapped again): the system keyboard, filled with its text. While it
         // is up the game gets no GamePad input; held keys and the touch are let go first.
         uint32_t kb_req = rw_core_keyboard();
@@ -2007,7 +2015,7 @@ static int play_game(const char* path, uint8_t* canvas, int to_menu) {
         }
         if (err == VPAD_READ_SUCCESS && !vs.tpNormal.touched) kb_touch_ignore = 0;
         // The GamePad's own screen (Jackbox games) takes its touches; the game gets them only while the GamePad shows it.
-        int pad_took = gamepad_frame(err == VPAD_READ_SUCCESS && !kbd_busy() ? &vs : NULL, logic_avg);
+        int pad_took = gamepad_frame(err == VPAD_READ_SUCCESS && !kbd_busy() ? pad_reads : NULL, pad_n > 1 ? pad_n : 1, logic_avg);
         int pad_game = gamepad_mirror() && !pad_took;
 #ifndef RW_DIRECT_GAME
         {
@@ -2293,6 +2301,7 @@ static int play_game(const char* path, uint8_t* canvas, int to_menu) {
         }
     }
     gamepad_stop();
+    if (pad_all) VPADSetButtonProcMode(VPAD_CHAN_0, 0);
     gfx_gx2_set_border(NULL, 0, 0, 0, 0);
     g_border_art = NULL;
     gfx_gx2_set_hud(NULL, 0, 0);

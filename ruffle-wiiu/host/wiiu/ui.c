@@ -27,9 +27,14 @@ static void blend_px(int x, int y, uint32_t rgb, int a) {
     if ((unsigned)x >= (unsigned)CW || (unsigned)y >= (unsigned)CH || a <= 0) return;
     if (a > 255) a = 255;
     uint8_t* p = C + ((size_t)y * CW + x) * 4;
-    if (g_sprite) {
+    if (g_sprite && a < 255) {
         // Straight-alpha "over": the sprite is later blended onto the screen with its alpha.
         int da = p[3], oa = a + (da * (255 - a) + 127) / 255;
+        if (!da) { // (over nothing: just itself)
+            p[0] = (uint8_t)(rgb >> 16); p[1] = (uint8_t)(rgb >> 8); p[2] = (uint8_t)rgb;
+            p[3] = (uint8_t)a;
+            return;
+        }
         if (!oa) return;
         for (int k = 0; k < 3; k++) {
             int sc = (int)(rgb >> (16 - k * 8) & 255);
@@ -51,7 +56,7 @@ static void blend_px(int x, int y, uint32_t rgb, int a) {
 static void rect(int x, int y, int w, int h, uint32_t rgb, int a) {
     int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
     int x1 = x + w > CW ? CW : x + w, y1 = y + h > CH ? CH : y + h;
-    if (a >= 255 && !g_sprite && x1 > x0) {
+    if (a >= 255 && x1 > x0) {
         // Opaque: whole RGBA words (R G B 255 in memory = 0xRRGGBBFF on the big-endian console).
         uint8_t px[4] = { (uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb, 255 };
         uint32_t word;
@@ -2034,12 +2039,15 @@ static void rrect_a(int x, int y, int w, int h, int r, uint32_t rgb, int a) {
 #define PAD_SW_Y(k) (PAD_TOP + 14 + (k) * 46)
 #define PAD_BTN 46
 
+static int g_pad_three; // Settings, Start and the player's button below (else the first and the last)
+
 static void pad_rect(int id, int w, int h, int* r) {
     int x = 0, y = 0, rw = 0, rh = 0;
     if (id == UI_PAD_MENU) { rw = 190; rh = 46; x = w - rw - 8; y = 8; }
     else if (id == UI_PAD_SHOW_GAME || id == UI_PAD_BACK) { rw = 250; rh = 52; x = w - rw - 16; y = 18; }
-    else if (id == UI_PAD_SETTINGS) { rw = 250; rh = 58; x = 14; y = h - rh - 10; }
-    else if (id == UI_PAD_CONTROLLER || id == UI_PAD_START) { rw = w - 28 - 262; rh = 58; x = 14 + 262; y = h - rh - 10; }
+    else if (id == UI_PAD_SETTINGS) { rw = g_pad_three ? 180 : 250; rh = 58; x = 14; y = h - rh - 10; }
+    else if (id == UI_PAD_START) { rw = 260; rh = 58; x = 14 + 192; y = h - rh - 10; }
+    else if (id == UI_PAD_CONTROLLER) { x = 14 + (g_pad_three ? 192 + 272 : 262); rw = w - 14 - x; rh = 58; y = h - rh - 10; }
     else if (id == UI_PAD_TV_SETTINGS) { rw = w - 28; rh = 58; x = 14; y = h - rh - 10; }
     else if (id == UI_PAD_KEEP) { rw = 300; rh = 44; x = 40 + 220 - rw / 2; y = PAD_TOP + 172; }
     else if (id == UI_PAD_ROOM) { rw = 260; rh = 96; x = 40 + 220 - rw / 2; y = PAD_TOP + 66; }
@@ -2055,6 +2063,7 @@ static void pad_rect(int id, int w, int h, int* r) {
 
 int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y) {
     int ids[4 + 2 * UI_PAD_VOLS + UI_PAD_SWITCHES + 2], n = 0;
+    g_pad_three = p->can_start;
     if (p->mirror) {
         ids[n++] = UI_PAD_MENU;
     } else if (p->settings) {
@@ -2068,7 +2077,8 @@ int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y) {
         if (p->room && p->room[0] && p->room_hidden) ids[n++] = UI_PAD_ROOM;
         if (p->room && p->room[0] && p->room_revealed) ids[n++] = UI_PAD_KEEP;
         ids[n++] = UI_PAD_SETTINGS;
-        ids[n++] = p->can_start ? UI_PAD_START : UI_PAD_CONTROLLER;
+        if (p->can_start) ids[n++] = UI_PAD_START;
+        ids[n++] = UI_PAD_CONTROLLER;
         ids[n++] = UI_PAD_SHOW_GAME;
     }
     for (int i = 0; i < n; i++) {
@@ -2087,6 +2097,7 @@ static void pad_button(int id, int w, int h, uint32_t rgb, const char* label, in
     rrect_a(r[0], r[1], r[2], r[3], r[3] / 3, lit ? WHITE : rgb, 255);
     if (lit) rrect_a(r[0] + 4, r[1] + 4, r[2] - 8, r[3] - 8, (r[3] - 8) / 3, rgb, 255);
     use_font(UI_PAD_FONT_BUTTON);
+    while (px > 16 && pad_text_w(label, px) > r[2] - 20) px -= 2;
     ftext_over_c(r[0] + r[2] / 2, r[1] + (r[3] - px * 13 / 10) / 2, label, px, WHITE, 0x000000, 0);
     use_font(UI_PAD_FONT_TEXT);
 }
@@ -2098,6 +2109,7 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
     CW = w;
     CH = h;
     g_sprite = 1;
+    g_pad_three = p->can_start;
     memset(canvas, 0, (size_t)w * h * 4);
     if (p->mirror) {
         pad_button(UI_PAD_MENU, w, h, darker(PURPLE, 80), "GamePad menu", 26, p->pressed == UI_PAD_MENU);
@@ -2209,9 +2221,7 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
             pad_button(UI_PAD_SETTINGS, w, h, darker(PURPLE, 80), "Settings", 34, p->pressed == UI_PAD_SETTINGS);
             if (p->can_start)
                 pad_button(UI_PAD_START, w, h, darker(GREEN, 80), "Start game", 34, p->pressed == UI_PAD_START);
-            else
-                pad_button(UI_PAD_CONTROLLER, w, h, darker(ORANGE, 85), "Use GamePad as controller", 34,
-                           p->pressed == UI_PAD_CONTROLLER);
+            pad_button(UI_PAD_CONTROLLER, w, h, darker(ORANGE, 85), p->controller, 34, p->pressed == UI_PAD_CONTROLLER);
         }
         if (p->toast) {
             int tw = pad_text_w(p->toast, 30) + 60, th = 84;
@@ -2224,4 +2234,651 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p) {
     CW = sw;
     CH = sh;
     g_sprite = ssprite;
+}
+
+// ---------------------------------------------------------------- the GamePad as a player (player.h)
+
+// Text as the game sends it: letters outside ASCII too, wrapped and sized to the place it has. A letter the game's
+// font hasn't got is drawn in the menu's lettering, or as something like it.
+typedef struct {
+    int c;
+    float adv; // how far on the next one is, at a size of 1 px
+    int own;   // in the menu's lettering
+} Letter;
+#define LETTERS 1700
+static Letter g_let[LETTERS];
+static int g_let_n;
+
+static int next_letter(const char** s) {
+    const unsigned char* p = (const unsigned char*)*s;
+    int c = *p, more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+    if (!c) return 0;
+    p++;
+    if (more) c &= 0x3f >> more;
+    for (; more && (*p & 0xc0) == 0x80; more--) c = c << 6 | (*p++ & 0x3f);
+    *s = (const char*)p;
+    return c ? c : ' ';
+}
+
+static const char* stand_in(int c) {
+    static const struct { uint16_t from, to; const char* s; } T_[] = {
+        { 0xa0, 0xa0, " " }, { 0xa1, 0xa1, "!" }, { 0xa9, 0xa9, "(c)" }, { 0xae, 0xae, "(R)" }, { 0xb0, 0xb0, "o" },
+        { 0xb4, 0xb4, "'" }, { 0xbf, 0xbf, "?" }, { 0xc0, 0xc5, "A" }, { 0xc6, 0xc6, "AE" }, { 0xc7, 0xc7, "C" },
+        { 0xc8, 0xcb, "E" }, { 0xcc, 0xcf, "I" }, { 0xd1, 0xd1, "N" }, { 0xd2, 0xd6, "O" }, { 0xd8, 0xd8, "O" },
+        { 0xd9, 0xdc, "U" }, { 0xdd, 0xdd, "Y" }, { 0xdf, 0xdf, "ss" }, { 0xe0, 0xe5, "a" }, { 0xe6, 0xe6, "ae" },
+        { 0xe7, 0xe7, "c" }, { 0xe8, 0xeb, "e" }, { 0xec, 0xef, "i" }, { 0xf1, 0xf1, "n" }, { 0xf2, 0xf6, "o" },
+        { 0xf8, 0xf8, "o" }, { 0xf9, 0xfc, "u" }, { 0xfd, 0xfd, "y" }, { 0xff, 0xff, "y" }, { 0x152, 0x152, "OE" },
+        { 0x153, 0x153, "oe" }, { 0x200b, 0x200f, "" }, { 0x2010, 0x2015, "-" }, { 0x2018, 0x201b, "'" },
+        { 0x201c, 0x201f, "\"" }, { 0x2022, 0x2022, "*" }, { 0x2026, 0x2026, "..." }, { 0x2047, 0x2047, "??" },
+        { 0x20ac, 0x20ac, "EUR" }, { 0x2122, 0x2122, "TM" }, { 0xfe00, 0xfe0f, "" },
+    };
+    for (size_t i = 0; i < sizeof(T_) / sizeof(T_[0]); i++)
+        if (c >= T_[i].from && c <= T_[i].to) return T_[i].s;
+    return "?";
+}
+
+static void add_letter(int c) {
+    if (g_let_n >= LETTERS) return;
+    Letter* l = &g_let[g_let_n];
+    l->c = c;
+    l->adv = 0;
+    l->own = 0;
+    if (c != '\n') {
+        if (g_pad_font_on && stbtt_FindGlyphIndex(&g_pad_font, c)) {
+            float sc = pad_scale(100) / 100.0f;
+            int adv, lsb;
+            stbtt_GetCodepointHMetrics(&g_pad_font, c, &adv, &lsb);
+            l->adv = (float)adv * sc;
+            if (g_let_n && !l[-1].own && l[-1].c != '\n')
+                l[-1].adv += (float)stbtt_GetCodepointKernAdvance(&g_pad_font, l[-1].c, c) * sc;
+        } else {
+            l->own = 1;
+            l->adv = (float)glyph((char)c)[3] / (float)CHEWY_EM;
+        }
+    }
+    g_let_n++;
+}
+
+static void more_letters(const char* s, const char* end) {
+    int c;
+    while ((!end || s < end) && (c = next_letter(&s))) {
+        if (c == '\n' || (c >= 32 && c < 127) || (c > 127 && g_pad_font_on && stbtt_FindGlyphIndex(&g_pad_font, c))) add_letter(c);
+        else if (c > 127)
+            for (const char* r = stand_in(c); *r; r++) add_letter(*r);
+    }
+}
+
+static void set_letters(const char* s) {
+    g_let_n = 0;
+    more_letters(s, NULL);
+}
+
+static float letters_w(int from, int to) {
+    float w = 0;
+    for (int i = from; i < to; i++) w += g_let[i].adv;
+    return w;
+}
+
+// Letters [from, to) with their cell's top at y, like ftext.
+static void draw_letters(int from, int to, float x, int y, int px, uint32_t fill, uint32_t line) {
+    static uint8_t m[128 * 128];
+    static const int OFF[8][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
+    float sc = 0, own = (float)px / (float)CHEWY_EM;
+    int base = 0, r = line == NO_LINE ? 0 : px >= 40 ? 3 : 2;
+    if (g_pad_font_on) {
+        int asc, desc, gap;
+        sc = pad_scale(px);
+        stbtt_GetFontVMetrics(&g_pad_font, &asc, &desc, &gap);
+        base = y + (int)((float)px * 1.3f - (float)(asc - desc) * sc) / 2 + (int)((float)asc * sc);
+    }
+    for (int pass = r ? 0 : 1; pass < 2; pass++) {
+        float pen = x;
+        for (int i = from; i < to; i++) {
+            const Letter* l = &g_let[i];
+            if (l->own && l->c != ' ') {
+                const int16_t* gl = glyph((char)l->c);
+                glyph_mask(pass ? chewy_fill : chewy_line, gl, pen + (float)gl[2] * own, (float)y, own, pass ? fill : line, 255);
+            } else if (!l->own && l->c != ' ' && l->c != '\n') {
+                int x0, y0, x1, y1;
+                stbtt_GetCodepointBitmapBox(&g_pad_font, l->c, sc, sc, &x0, &y0, &x1, &y1);
+                int gw = x1 - x0, gh = y1 - y0;
+                if (gw > 0 && gh > 0 && gw <= 128 && gh <= 128) {
+                    memset(m, 0, (size_t)gw * gh);
+                    stbtt_MakeCodepointBitmap(&g_pad_font, m, gw, gh, gw, sc, sc, l->c);
+                    for (int o = 0; o < (pass ? 1 : 8); o++) {
+                        int gx = (int)pen + x0 + (pass ? 0 : OFF[o][0] * r), gy = base + y0 + (pass ? 0 : OFF[o][1] * r);
+                        for (int yy = 0; yy < gh; yy++)
+                            for (int xx = 0; xx < gw; xx++)
+                                if (m[yy * gw + xx]) blend_px(gx + xx, gy + yy, pass ? fill : line, m[yy * gw + xx]);
+                    }
+                }
+            }
+            pen += l->adv * (float)px;
+        }
+    }
+}
+
+typedef struct { int from, to; float w; } Row; // letters [from, to), and how wide they are at 1 px
+#define TEXT_ROWS 24
+static int g_word_cut; // a word was too long for its row
+
+// Breaks letters [from, to) into rows no wider than max (at 1 px).
+static int wrap(int from, int to, float max, Row* rows, int cap) {
+    int n = 0;
+    while (from < to && n < cap) {
+        while (from < to && g_let[from].c == ' ') from++;
+        float w = 0, space_w = 0;
+        int i = from, space = -1;
+        for (; i < to && g_let[i].c != '\n'; i++) {
+            if (g_let[i].c == ' ') {
+                space = i;
+                space_w = w;
+            } else if (w + g_let[i].adv > max && i > from) {
+                break;
+            }
+            w += g_let[i].adv;
+        }
+        Row* r = &rows[n++];
+        r->from = from;
+        if (i < to && g_let[i].c != '\n') { // it goes on in the next row
+            if (space > from) {
+                r->to = space;
+                r->w = space_w;
+                from = space + 1;
+            } else {
+                g_word_cut = 1;
+                r->to = i;
+                r->w = w;
+                from = i;
+            }
+        } else {
+            r->to = i;
+            r->w = w;
+            from = i + 1;
+        }
+    }
+    return from < to ? cap + 1 : n;
+}
+
+#define ROW_H(px) ((px) * 5 / 4)
+
+// The same with rows of about the same length: as narrow as it goes without another row.
+static int wrap_even(int from, int to, float max, Row* rows) {
+    int n = wrap(from, to, max, rows, TEXT_ROWS);
+    if (n < 2 || n > TEXT_ROWS) return n > TEXT_ROWS ? TEXT_ROWS : n;
+    int cut = g_word_cut;
+    float at = max;
+    for (float m = max * 0.95f; m > max * 0.4f; m -= max * 0.05f) {
+        g_word_cut = cut;
+        if (wrap(from, to, m, rows, TEXT_ROWS) != n || g_word_cut != cut) break;
+        at = m;
+    }
+    g_word_cut = cut;
+    return wrap(from, to, at, rows, TEXT_ROWS);
+}
+
+// A text in the middle of a place, as big as fits (from px down to px_min). Lines of its own (an answer of three)
+// stay whole if they can at a size that still reads well.
+static void text_block(const char* s, int x, int y, int w, int h, int px, int px_min, uint32_t rgb) {
+    Row rows[TEXT_ROWS];
+    int n, lines = 1;
+    set_letters(s);
+    for (int i = 0; i < g_let_n; i++) lines += g_let[i].c == '\n';
+    for (int whole = lines > 1; whole >= 0; whole--) {
+        int least = whole && px_min < 20 ? 20 : px_min, k = px;
+        for (;; k--) {
+            g_word_cut = 0;
+            n = wrap(0, g_let_n, (float)w / (float)k, rows, TEXT_ROWS);
+            if (!g_word_cut && n <= (whole ? lines : TEXT_ROWS) && n * ROW_H(k) <= h) whole = 0; // (it fits)
+            else if (k > least) continue;
+            break;
+        }
+        if (!whole) px = k;
+    }
+    n = lines > 1 ? n : wrap_even(0, g_let_n, (float)w / (float)px, rows);
+    if (n > TEXT_ROWS) n = TEXT_ROWS;
+    int top = y + (h - n * ROW_H(px)) / 2;
+    for (int i = 0; i < n; i++)
+        draw_letters(rows[i].from, rows[i].to, (float)x + ((float)w - rows[i].w * (float)px) / 2, top + i * ROW_H(px), px, rgb, NO_LINE);
+}
+
+// One row, as big as fits (at most px): from x on, or (center) in the middle of w.
+static void text_row(const char* s, int x, int y, int w, int px, int center, uint32_t rgb, uint32_t line) {
+    set_letters(s);
+    float tw = letters_w(0, g_let_n);
+    int cell = px * 13 / 10;
+    while (px > 12 && tw * (float)px > (float)w) px--;
+    draw_letters(0, g_let_n, (float)x + (center ? ((float)w - tw * (float)px) / 2 : 0), y + (cell - px * 13 / 10) / 2, px, rgb, line);
+}
+
+// The players' characters, as plain shapes with a face. pct: how bright.
+static void draw_character(const char* name, float cx, float cy, float r, int pct) {
+    enum { DISC, CACTUS, COFFIN, KITTEN, MOON, POOP, STAR, TEAR, TRICLOPS };
+    static const struct { const char* name; uint32_t rgb; int shape; } WHO[] = {
+        { "blue", 0x2f7df0, DISC }, { "green", 0x35c24a, DISC }, { "orange", 0xff8c1a, DISC }, { "pink", 0xff7ec0, DISC },
+        { "purple", 0x9a45dd, DISC }, { "red", 0xe6332e, DISC }, { "teal", 0x16b8ac, DISC }, { "yellow", 0xffdc2e, DISC },
+        { "cactus", 0x3f9b3f, CACTUS }, { "coffin", 0x9a6538, COFFIN }, { "kitten", 0xf0a95a, KITTEN },
+        { "moon", 0xe8e4c8, MOON }, { "poop", 0x8f5a2a, POOP }, { "star", 0xffc928, STAR }, { "tear", 0x58bdf5, TEAR },
+        { "triclops", 0x9ccc3c, TRICLOPS },
+    };
+    uint32_t rgb = 0xb0b0b0;
+    int shape = DISC;
+    for (size_t i = 0; i < sizeof(WHO) / sizeof(WHO[0]); i++)
+        if (!strcmp(name, WHO[i].name)) {
+            rgb = WHO[i].rgb;
+            shape = WHO[i].shape;
+        }
+    rgb = darker(rgb, pct);
+    float eye = -0.12f * r;
+    if (shape == CACTUS) {
+        rect((int)(cx - 0.8f * r), (int)(cy - 0.05f * r), (int)(1.6f * r), (int)(0.26f * r), rgb, 255);
+        ellipse(cx - 0.8f * r, cy - 0.2f * r, 0.17f * r, 0.34f * r, rgb, 255);
+        ellipse(cx + 0.8f * r, cy - 0.3f * r, 0.17f * r, 0.4f * r, rgb, 255);
+        ellipse(cx, cy, 0.52f * r, r, rgb, 255);
+        eye = -0.3f * r;
+    } else if (shape == COFFIN) {
+        const float at[12] = { cx - 0.42f * r, cy - r, cx + 0.42f * r, cy - r, cx + 0.78f * r, cy - 0.35f * r,
+                               cx + 0.42f * r, cy + r, cx - 0.42f * r, cy + r, cx - 0.78f * r, cy - 0.35f * r };
+        polygon(at, 6, rgb, 255);
+        eye = -0.3f * r;
+    } else if (shape == KITTEN) {
+        for (int k = -1; k <= 1; k += 2) {
+            const float at[6] = { cx + (float)k * 0.85f * r, cy - r, cx + (float)k * 0.9f * r, cy - 0.05f * r, cx + (float)k * 0.15f * r, cy - 0.75f * r };
+            polygon(at, 3, rgb, 255);
+        }
+        ellipse(cx, cy + 0.08f * r, 0.92f * r, 0.86f * r, rgb, 255);
+    } else if (shape == POOP) {
+        ellipse(cx, cy + 0.6f * r, r, 0.4f * r, rgb, 255);
+        ellipse(cx, cy + 0.12f * r, 0.76f * r, 0.4f * r, rgb, 255);
+        ellipse(cx, cy - 0.35f * r, 0.5f * r, 0.36f * r, rgb, 255);
+        ellipse(cx + 0.05f * r, cy - 0.75f * r, 0.2f * r, 0.26f * r, rgb, 255);
+        eye = 0.02f * r;
+    } else if (shape == STAR) {
+        for (int k = 0; k < 5; k++) {
+            float a = -1.5707963f + 1.2566371f * (float)k, in = 0.52f * r;
+            const float at[6] = { cx + 1.08f * r * cosf(a), cy + 1.08f * r * sinf(a), cx + in * cosf(a + 0.6283185f), cy + in * sinf(a + 0.6283185f),
+                                  cx + in * cosf(a - 0.6283185f), cy + in * sinf(a - 0.6283185f) };
+            polygon(at, 3, rgb, 255);
+        }
+        ellipse(cx, cy, 0.56f * r, 0.56f * r, rgb, 255);
+        eye = -0.1f * r;
+    } else if (shape == TEAR) {
+        const float at[6] = { cx, cy - 1.05f * r, cx + 0.66f * r, cy + 0.02f * r, cx - 0.66f * r, cy + 0.02f * r };
+        polygon(at, 3, rgb, 255);
+        ellipse(cx, cy + 0.28f * r, 0.72f * r, 0.7f * r, rgb, 255);
+        eye = 0.12f * r;
+    } else {
+        ellipse(cx, cy, 0.95f * r, 0.95f * r, rgb, 255);
+        if (shape == MOON) {
+            uint32_t dent = darker(rgb, 82);
+            ellipse(cx - 0.5f * r, cy - 0.52f * r, 0.17f * r, 0.14f * r, dent, 255);
+            ellipse(cx + 0.62f * r, cy + 0.3f * r, 0.14f * r, 0.17f * r, dent, 255);
+            ellipse(cx - 0.55f * r, cy + 0.42f * r, 0.11f * r, 0.1f * r, dent, 255);
+        }
+    }
+    uint32_t white = darker(0xffffff, pct), black = 0x15151f;
+    for (int k = -1; k <= 1; k++) {
+        if (k == 0 && shape != TRICLOPS) continue;
+        float ex = cx + (float)k * (shape == TRICLOPS ? 0.42f : 0.24f) * r, ey = cy + eye - (k ? 0 : 0.2f * r);
+        ellipse(ex, ey, 0.16f * r, 0.2f * r, white, 255);
+        ellipse(ex, ey + 0.04f * r, 0.08f * r, 0.1f * r, black, 255);
+    }
+    ellipse(cx, cy + eye + 0.42f * r, 0.22f * r, 0.09f * r, black, 255);
+}
+
+// Layout (for a w x h GamePad screen, normally 854 x 480).
+#define KB_H 232     // the keyboard, at the bottom
+#define KB_BG 0x14141f
+#define TOP_H 52     // the top row: a heading, buttons on the right
+
+static int typing(const PlayerView* v) {
+    return v->page == PLAYER_WRITE || v->page == PLAYER_NAME;
+}
+
+// Where a control is. 0: the page hasn't got it.
+static int player_rect(const PlayerView* v, int id, int w, int h, int* r) {
+    int x = 0, y = 0, rw = 0, rh = 0, i;
+    if (id == PLAYER_MENU) {
+        rw = 124; rh = 42; x = w - rw - 8; y = 6;
+    } else if (id >= PLAYER_KEY && id < PLAYER_KEY + PLAYER_KEYS) {
+        if (!typing(v)) return 0;
+        PlayerKey k = player_key(v, id - PLAYER_KEY);
+        x = k.x * w / 20; rw = (k.x + k.w) * w / 20 - x;
+        y = h - KB_H + k.row * KB_H / 4; rh = KB_H / 4;
+    } else if ((i = id - PLAYER_FIELD) >= 0 && i < PLAYER_FIELDS) {
+        if (!typing(v) || i >= v->fields) return 0;
+        if (v->page == PLAYER_NAME) { rw = 420; rh = 58; x = (w - rw) / 2; y = 168; }
+        else if (v->fields == 1) { x = 14; y = 180; rw = w - 28; rh = 58; }
+        else { x = 14; rw = w - 28; rh = 40; y = h - KB_H - 4 - (v->fields - i) * 44 + 4; }
+    } else if (id == PLAYER_QUIP) {
+        if (v->page != PLAYER_WRITE || !v->quip) return 0;
+        rw = 180; rh = 42; x = w - 124 - 8 - 10 - rw; y = 6;
+    } else if ((i = id - PLAYER_PICK) >= 0 && i < PLAYER_AVATARS) {
+        if (v->page != PLAYER_LOBBY || i >= v->avatars) return 0;
+        int rows = (v->avatars + 7) / 8;
+        rw = (w - 28) / 8; rh = rows <= 2 ? 134 : 268 / rows;
+        x = 14 + i % 8 * rw; y = TOP_H + 8 + i / 8 * rh;
+    } else if ((i = id - PLAYER_CHOICE) >= 0 && i < PLAYER_CHOICES) {
+        if (v->page != PLAYER_VOTE || i >= v->choices) return 0;
+        int cols = v->choices == 1 ? 1 : 2, rows = (v->choices + cols - 1) / cols, area = h - 42 - 156;
+        rw = (w - 28 - (cols - 1) * 12) / cols; rh = (area - (rows - 1) * 10) / rows;
+        x = 14 + i % cols * (rw + 12); y = 156 + i / cols * (rh + 10);
+    } else if ((i = id - PLAYER_BUTTON) >= 0 && i < 3) {
+        if (i >= v->buttons) return 0;
+        if (v->page == PLAYER_END) { rw = 390; rh = 110; y = 200; }
+        else { rw = 340; rh = 62; y = h - rh - 12; }
+        x = (w - v->buttons * rw - (v->buttons - 1) * 20) / 2 + i * (rw + 20);
+    } else {
+        return 0;
+    }
+    r[0] = x; r[1] = y; r[2] = rw; r[3] = rh;
+    return 1;
+}
+
+int ui_player_hit(const PlayerView* v, int w, int h, int x, int y) {
+    for (int id = PLAYER_KEY; id < PLAYER_IDS; id++) {
+        int r[4];
+        if (!player_rect(v, id, w, h, r)) continue;
+        // (a little room around each, but not between keys)
+        int m = id < PLAYER_KEY + PLAYER_KEYS ? 0 : id < PLAYER_QUIP ? 1 : 5;
+        if (x >= r[0] - m && x < r[0] + r[2] + m && y >= r[1] - m && y < r[1] + r[3] + m) return id;
+    }
+    return -1;
+}
+
+static void player_button(const PlayerView* v, int id, int w, int h, uint32_t rgb, const char* label, int px, int pressed) {
+    int r[4];
+    if (!player_rect(v, id, w, h, r)) return;
+    int lit = pressed == id;
+    rrect_a(r[0] + 3, r[1] + 4, r[2], r[3], r[3] / 3, 0x000000, 120);
+    rrect_a(r[0], r[1], r[2], r[3], r[3] / 3, lit ? WHITE : rgb, 255);
+    if (lit) rrect_a(r[0] + 4, r[1] + 4, r[2] - 8, r[3] - 8, (r[3] - 8) / 3, rgb, 255);
+    use_font(UI_PAD_FONT_BUTTON);
+    text_row(label, r[0] + 10, r[1] + (r[3] - px * 13 / 10) / 2, r[2] - 20, px, 1, WHITE, 0x000000);
+    use_font(UI_PAD_FONT_TEXT);
+}
+
+// A key (everything of it opaque: it's also drawn over itself).
+static void draw_key(const PlayerView* v, int i, int w, int h, int pressed) {
+    int r[4];
+    if (!player_rect(v, PLAYER_KEY + i, w, h, r)) return;
+    PlayerKey k = player_key(v, i);
+    int lit = pressed == PLAYER_KEY + i, off = !k.c || v->sent || v->offline;
+    char one[2] = { (char)k.c, 0 };
+    const char* label = one;
+    uint32_t c = 0x4a4a60, ink = WHITE;
+    int px = 32;
+    if (k.c < ' ' || k.c == ' ') {
+        px = 23;
+        c = 0x2f3f66;
+        if (k.c == PLAYER_K_SHIFT || !k.c) label = "Shift";
+        else if (k.c == PLAYER_K_BACK) label = "Delete";
+        else if (k.c == PLAYER_K_SYMBOLS) label = v->symbols ? "ABC" : "123";
+        else if (k.c == PLAYER_K_OK) label = player_ok_label(v), c = darker(GREEN, 65), px = 28;
+        else label = "Space", c = 0x4a4a60;
+        if (k.c == PLAYER_K_SHIFT && v->shift) c = darker(WHITE, 85), ink = 0x181828;
+    }
+    if (lit) c = YELLOW, ink = 0x181828;
+    if (off) c = darker(c, 45), ink = 0x808090;
+    rect(r[0], r[1], r[2], r[3], KB_BG, 255);
+    rrect_a(r[0] + 3, r[1] + 3, r[2] - 6, r[3] - 6, 8, c, 255);
+    use_font(UI_PAD_FONT_BUTTON);
+    text_row(label, r[0] + 8, r[1] + (r[3] - px * 13 / 10) / 2, r[2] - 16, px, 1, ink, NO_LINE);
+    use_font(UI_PAD_FONT_TEXT);
+}
+
+// A line to type in, with what's still free on its right (opaque too).
+static void draw_field(const PlayerView* v, int i, int w, int h) {
+    int r[4];
+    if (!player_rect(v, PLAYER_FIELD + i, w, h, r)) return;
+    int on = v->field == i && !v->sent, px = r[3] > 50 ? 32 : 25, left = v->max_len;
+    char count[16];
+    for (const char* s = v->text[i]; *s; s++) left -= ((unsigned char)*s & 0xc0) != 0x80;
+    rrect_a(r[0], r[1], r[2], r[3], 11, on ? YELLOW : 0x77778a, 255);
+    rrect_a(r[0] + 4, r[1] + 4, r[2] - 8, r[3] - 8, 8, on ? 0xffffff : 0xd5d5de, 255);
+    snprintf(count, sizeof(count), "%d", left);
+    int cw = 44, room = r[2] - 34 - cw;
+    text_row(count, r[0] + r[2] - cw - 8, r[1] + (r[3] - 22 * 13 / 10) / 2, cw, 22, 1, left <= 5 ? 0xc02020 : 0x8a8a9a, NO_LINE);
+    if (!v->text[i][0]) {
+        char hint[32] = "Type your answer";
+        if (v->page == PLAYER_NAME) hint[0] = 0;
+        else if (v->fields > 1) snprintf(hint, sizeof(hint), "Line %d", i + 1);
+        text_row(hint, r[0] + 22, r[1] + (r[3] - px * 13 / 10) / 2, room, px, 0, 0xb0b0bc, NO_LINE);
+    }
+    set_letters(v->text[i]);
+    float tw = letters_w(0, g_let_n);
+    while (px > 12 && tw * (float)px > (float)room) px--;
+    int y = r[1] + (r[3] - px * 13 / 10) / 2, x = r[0] + 16;
+    draw_letters(0, g_let_n, (float)x, y, px, 0x181828, NO_LINE);
+    if (on) rect(x + (int)(tw * (float)px) + 1, y + px / 6, 3, px, darker(BLUE, 90), 255);
+}
+
+static void dark_box(int x, int y, int w, int h) {
+    rrect_a(x, y, w, h, 14, 0x000000, 180);
+}
+
+// What the game has to say, line by line (PLAYER_LINE, _HEADER, _ANSWER), as big as fits.
+static void draw_message(const char* s, int x, int y, int w, int h) {
+    struct { int from, to, kind; } line[TEXT_ROWS];
+    Row rows[TEXT_ROWS];
+    int n = 0, px = 42, total;
+    g_let_n = 0;
+    while (*s && n < TEXT_ROWS) {
+        const char* end = strchr(s, '\n');
+        if (!end) end = s + strlen(s);
+        line[n].kind = *s < ' ' ? *s : PLAYER_LINE;
+        line[n].from = g_let_n;
+        more_letters(*s < ' ' ? s + 1 : s, end);
+        line[n++].to = g_let_n;
+        s = *end ? end + 1 : end;
+    }
+    for (;; px--) {
+        total = 0;
+        g_word_cut = 0;
+        for (int i = 0; i < n; i++) {
+            int more = wrap(line[i].from, line[i].to, (float)(w - 36) / (float)px, rows, TEXT_ROWS);
+            total += (more > TEXT_ROWS ? TEXT_ROWS : more) * ROW_H(px) + (line[i].kind == PLAYER_ANSWER ? 14 : 4);
+        }
+        if (px <= 14 || (!g_word_cut && total <= h)) break;
+    }
+    y += (h - total) / 2;
+    for (int i = 0; i < n; i++) {
+        int k = wrap_even(line[i].from, line[i].to, (float)(w - 36) / (float)px, rows), hh = k * ROW_H(px);
+        if (line[i].kind == PLAYER_ANSWER) { // (in a box)
+            float wide = 0;
+            for (int j = 0; j < k; j++) wide = fmaxf(wide, rows[j].w * (float)px);
+            rrect_a(x + (w - (int)wide) / 2 - 18, y + 2, (int)wide + 36, hh + 8, 10, 0xffffff, 255);
+            y += 5;
+        }
+        for (int j = 0; j < k; j++)
+            draw_letters(rows[j].from, rows[j].to, (float)x + ((float)w - rows[j].w * (float)px) / 2, y + j * ROW_H(px), px,
+                         line[i].kind == PLAYER_ANSWER ? 0x181828 : line[i].kind == PLAYER_HEADER ? YELLOW : WHITE, NO_LINE);
+        y += hh + (line[i].kind == PLAYER_ANSWER ? 9 : 4);
+    }
+}
+
+static void draw_page(const PlayerView* v, int w, int h, int pressed) {
+    const char* top = "";
+    char joined[64];
+    int top_x = 18, top_w = w - 124 - 40, me = 0;
+    if (typing(v)) {
+        top = v->heading;
+    } else if (v->page == PLAYER_LOBBY) {
+        top = v->avatars ? "Pick your character" : "";
+    } else if (v->page == PLAYER_VOTE) {
+        top = v->sent ? "" : "Vote for your favorite";
+    } else if (v->page == PLAYER_BUSY || v->page == PLAYER_GONE) {
+        top = "Play on the GamePad";
+    }
+    if (!top[0] && v->name[0]) { // (who's playing)
+        me = v->avatar[0] != 0;
+        snprintf(joined, sizeof(joined), "%s", v->name);
+        top = joined;
+    }
+    uint32_t c = YELLOW;
+    if (v->offline) {
+        top = "Connection lost. Trying again...";
+        c = ORANGE;
+        me = 0;
+    } else if (typing(v) && v->note[0]) {
+        top = v->note;
+        c = v->bad ? ORANGE : WHITE;
+    }
+    if (v->page == PLAYER_WRITE && v->quip) top_w -= 190;
+    if (me) {
+        draw_character(v->avatar, 36, 27, 22, 100);
+        top_x += 52;
+        top_w -= 52;
+    }
+    text_row(top, top_x, 8, top_w, 29, 0, c, 0x000000);
+    player_button(v, PLAYER_MENU, w, h, darker(PURPLE, 80), v->page == PLAYER_NAME ? "Back" : "Menu", 26, pressed);
+    player_button(v, PLAYER_QUIP, w, h, v->sent ? 0x505050 : darker(ORANGE, 80), "Safety quip", 25, pressed);
+
+    int r[4];
+    if (typing(v)) {
+        player_rect(v, PLAYER_FIELD, w, h, r);
+        dark_box(14, TOP_H + 4, w - 28, r[1] - 10 - TOP_H);
+        text_block(v->prompt, 28, TOP_H + 8, w - 56, r[1] - 18 - TOP_H, 38, 15, WHITE);
+        g_sprite = 0; // (from here on it's opaque)
+        rect(0, h - KB_H, w, KB_H, KB_BG, 255);
+        for (int i = 0; i < v->fields; i++) draw_field(v, i, w, h);
+        for (int i = 0; i < PLAYER_KEYS; i++) draw_key(v, i, w, h, pressed);
+        g_sprite = 1;
+    } else if (v->page == PLAYER_LOBBY) {
+        for (int i = 0; i < v->avatars; i++) {
+            player_rect(v, PLAYER_PICK + i, w, h, r);
+            int mine = !strcmp(v->avatar, v->avatar_name[i]), lit = pressed == PLAYER_PICK + i;
+            rrect_a(r[0] + 3, r[1] + 3, r[2] - 6, r[3] - 6, 14, mine ? YELLOW : 0x000000, mine ? 255 : lit ? 230 : 170);
+            if (mine) rrect_a(r[0] + 7, r[1] + 7, r[2] - 14, r[3] - 14, 11, 0x2a2440, 255);
+            int pct = mine || v->avatar_free[i] ? 100 : 30;
+            float cr = (float)(r[3] - 44) / 2;
+            draw_character(v->avatar_name[i], (float)r[0] + (float)r[2] / 2, (float)r[1] + 11 + cr, cr, pct);
+            char name[24];
+            snprintf(name, sizeof(name), "%s", v->avatar_name[i]);
+            if (name[0] >= 'a' && name[0] <= 'z') name[0] -= 32;
+            text_row(name, r[0] + 8, r[1] + r[3] - 32, r[2] - 16, 19, 1, pct == 100 ? WHITE : 0x808080, NO_LINE);
+        }
+        int y = TOP_H + 8 + 268 + 8, note_h = v->buttons ? 60 : h - 14 - y;
+        if (v->note[0]) {
+            dark_box(14, y, w - 28, note_h);
+            text_block(v->note, 28, y + 2, w - 56, note_h - 4, 34, 15, WHITE);
+        }
+    } else if (v->page == PLAYER_VOTE) {
+        dark_box(14, TOP_H + 4, w - 28, 94);
+        text_block(v->prompt, 28, TOP_H + 8, w - 56, 86, 36, 14, WHITE);
+        for (int i = 0; i < v->choices; i++) {
+            if (!player_rect(v, PLAYER_CHOICE + i, w, h, r)) continue;
+            int lit = pressed == PLAYER_CHOICE + i || v->chosen == i, dim = v->sent && v->chosen != i;
+            uint32_t fill = v->chosen == i ? darker(GREEN, 65) : darker(i % 4 == 0 || i % 4 == 3 ? BLUE : PURPLE, dim ? 30 : 75);
+            rrect_a(r[0], r[1], r[2], r[3], 18, lit ? WHITE : 0x000000, lit ? 255 : 150);
+            rrect_a(r[0] + 5, r[1] + 5, r[2] - 10, r[3] - 10, 14, fill, 255);
+            text_block(v->choice[i], r[0] + 16, r[1] + 10, r[2] - 32, r[3] - 20, 44, 13, dim ? 0x9a9a9a : WHITE);
+        }
+        text_row(v->note, 14, h - 39, w - 28, 27, 1, v->bad ? ORANGE : WHITE, 0x000000);
+    } else if (v->page == PLAYER_END) {
+        dark_box(14, TOP_H + 12, w - 28, 116);
+        text_block("Thanks for playing!\nPlay again?", 28, TOP_H + 14, w - 56, 112, 40, 20, WHITE);
+        if (v->note[0]) {
+            int y = v->buttons ? 330 : 200;
+            dark_box(14, y, w - 28, 74);
+            text_block(v->note, 28, y + 4, w - 56, 66, 34, 15, WHITE);
+        }
+    } else {
+        int bottom = v->buttons ? h - 88 : h - 14;
+        dark_box(14, TOP_H + 8, w - 28, bottom - TOP_H - 8);
+        draw_message(v->message, 28, TOP_H + 14, w - 56, bottom - TOP_H - 20);
+    }
+    for (int i = 0; i < v->buttons; i++) {
+        uint32_t b = !i && strcmp(v->button[i], "Cancel") && strcmp(v->button[i], "Close") ? darker(GREEN, 75) : darker(BLUE, 80);
+        player_button(v, PLAYER_BUTTON + i, w, h, b, v->button[i], v->page == PLAYER_END ? 40 : 32, pressed);
+    }
+}
+
+int ui_draw_player(uint8_t* canvas, int w, int h, const PlayerView* v, int pressed, int fresh, UiRect* changed) {
+    static uint32_t page_was, field_was[PLAYER_FIELDS], key_was[PLAYER_KEYS];
+    uint32_t page = 2166136261u, field[PLAYER_FIELDS], keys[PLAYER_KEYS];
+#define MIX(to, x) (to) = ((to) ^ (uint32_t)(x)) * 16777619u
+#define MIX_STR(to, x) do { for (const char* s_ = (x); *s_; s_++) MIX(to, (unsigned char)*s_); MIX(to, 256); } while (0)
+    int off = v->sent * 2 + v->offline;
+    MIX(page, v->page);
+    MIX(page, off);
+    MIX(page, v->bad * 2 + v->quip);
+    MIX(page, g_theme);
+    MIX(page, pressed >= PLAYER_KEY && pressed < PLAYER_QUIP ? -1 : pressed); // (keys and lines: below)
+    MIX_STR(page, v->name);
+    MIX_STR(page, v->avatar);
+    MIX_STR(page, v->note);
+    for (int k = 0; k < UI_PAD_FONTS; k++) MIX(page, g_pad_fonts_on[k] ? (uintptr_t)g_pad_fonts[k].data : 0);
+    if (typing(v)) {
+        MIX(page, v->fields);
+        MIX_STR(page, v->heading);
+        MIX_STR(page, v->prompt);
+    } else if (v->page == PLAYER_VOTE) {
+        MIX(page, v->choices * 16 + v->chosen);
+        MIX_STR(page, v->prompt);
+        for (int i = 0; i < v->choices; i++) MIX_STR(page, v->choice[i]);
+    } else {
+        MIX_STR(page, v->message);
+        for (int i = 0; i < v->avatars; i++) {
+            MIX_STR(page, v->avatar_name[i]);
+            MIX(page, v->avatar_free[i]);
+        }
+    }
+    for (int i = 0; i < v->buttons; i++) MIX_STR(page, v->button[i]);
+    for (int i = 0; i < PLAYER_FIELDS; i++) {
+        field[i] = 2166136261u;
+        MIX(field[i], (v->field == i) * 1024 + v->max_len);
+        MIX_STR(field[i], v->text[i]);
+    }
+    for (int i = 0; i < PLAYER_KEYS; i++) {
+        PlayerKey k = player_key(v, i);
+        keys[i] = 2166136261u;
+        MIX(keys[i], k.c);
+        MIX(keys[i], pressed == PLAYER_KEY + i);
+        if (k.c == PLAYER_K_SHIFT) MIX(keys[i], v->shift);
+        if (k.c == PLAYER_K_SYMBOLS) MIX(keys[i], v->symbols);
+        if (k.c == PLAYER_K_OK) MIX_STR(keys[i], player_ok_label(v));
+    }
+#undef MIX_STR
+#undef MIX
+    uint8_t* saved = C;
+    int sw = CW, sh = CH, ssprite = g_sprite, n = 0;
+    C = canvas;
+    CW = w;
+    CH = h;
+    if (fresh || page != page_was) {
+        g_sprite = 1;
+        memset(canvas, 0, (size_t)w * h * 4);
+        draw_page(v, w, h, pressed);
+        n = -1;
+    } else if (typing(v)) {
+        g_sprite = 0;
+        for (int i = 0; i < PLAYER_FIELDS + PLAYER_KEYS; i++) {
+            int is_key = i >= PLAYER_FIELDS, k = i - PLAYER_FIELDS, r[4];
+            if (is_key ? keys[k] == key_was[k] : field[i] == field_was[i]) continue;
+            if (!player_rect(v, is_key ? PLAYER_KEY + k : PLAYER_FIELD + i, w, h, r)) continue;
+            if (is_key) draw_key(v, k, w, h, pressed);
+            else draw_field(v, i, w, h);
+            if (n < UI_CHANGED) {
+                changed[n++] = (UiRect){ r[0], r[1], r[2], r[3] };
+            } else { // (many at once: the last place grows to hold the rest)
+                UiRect* u = &changed[UI_CHANGED - 1];
+                int x1 = u->x + u->w, y1 = u->y + u->h;
+                if (r[0] + r[2] > x1) x1 = r[0] + r[2];
+                if (r[1] + r[3] > y1) y1 = r[1] + r[3];
+                if (r[0] < u->x) u->x = r[0];
+                if (r[1] < u->y) u->y = r[1];
+                u->w = x1 - u->x;
+                u->h = y1 - u->y;
+            }
+        }
+    }
+    page_was = page;
+    memcpy(field_was, field, sizeof(field));
+    memcpy(key_was, keys, sizeof(keys));
+    C = saved;
+    CW = sw;
+    CH = sh;
+    g_sprite = ssprite;
+    return n;
 }

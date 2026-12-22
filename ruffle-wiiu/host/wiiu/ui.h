@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "player.h"
 
 #define UI_W 1280
 #define UI_H 720
@@ -125,7 +126,8 @@ typedef struct {
     int room_hidden;
     int room_revealed;          // the hidden code is shown for a while (a tap): with a "Don't auto hide" box
     int room_keep;              // that box is ticked
-    int can_start;              // "Start Game with Controller" is on, in the lobby: Start (A) instead of the controller
+    int can_start;              // "Start Game with Controller" is on, in the lobby: a Start button (A)
+    const char* controller;     // the label of the button that makes the GamePad a player
     int tv_settings;            // the game is in its lobby: "Show settings on TV instead" works (Tab)
     const uint8_t* qr;
     int qr_size;
@@ -151,3 +153,11 @@ void ui_set_pad_font_kind(int kind, const unsigned char* ttf);
 #define UI_PAD_KEEP 307 // ("Don't auto hide" under a shown room code)
 void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p);
 int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y); // the control at (x, y), or -1
+
+// The GamePad as a player (player.h): its pages, on the same kind of canvas. Typing only draws the keys and the line
+// that changed. Returns -1 if everything was drawn anew, else how many places changed (into `changed`, at most
+// UI_CHANGED; nothing see-through is in them). fresh: the canvas held something else.
+#define UI_CHANGED 8
+typedef struct { int x, y, w, h; } UiRect;
+int ui_draw_player(uint8_t* canvas, int w, int h, const PlayerView* v, int pressed, int fresh, UiRect* changed);
+int ui_player_hit(const PlayerView* v, int w, int h, int x, int y); // the control at (x, y) (PLAYER_*), or -1
