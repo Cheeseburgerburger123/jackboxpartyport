@@ -50,7 +50,7 @@ To find the game's folder in Steam: right-click the game > Manage > Browse local
 | Drawful 2 (`Drawful2`) | Runs, but very slowly. Turn off "Patch FMOD": it barely uses FMOD. |
 | Other Party Packs, Quiplash, Fibbage | Untested. The patcher accepts them; whether they run on the Wii U is unknown. |
 
-## Setting up (once, on a Mac)
+## Setting up (once, on a Mac) (RECOMMENDED)
 
 The easy way: open the patcher (double-click `Jackbox Patcher.command`, then follow the tutorial at the top of this page to bypass Gatekeeper). If anything it needs is missing, it
 offers to install it: vgmstream and ffmpeg with Homebrew (installing Homebrew first if needed) in a Terminal
@@ -82,7 +82,7 @@ python3 -m pip install --user wannacri
 
 FFDec (the Flash decompiler) is downloaded by the patcher the first time it runs.
 
-## Setting up on Windows or Linux
+## Setting up on Windows or Linux (Experimental)
 
 1. **Python 3.8 or newer.**
    - Windows: from [python.org](https://www.python.org/downloads/). In the installer, tick
@@ -110,9 +110,9 @@ found by drive letter. Either way, it needs a `wiiu` folder at the top.
 
 ## Running it
 
-**With the window:** double-click `Jackbox Patcher.command` (or run `python3 jackbox_patcher.py` with nothing
+**With the window:** double-click `Jackbox Patcher.command` (Mac/linux only) (or run `python3 jackbox_patcher.py` with nothing
 after it). Choose the game (on a Mac, "Choose app…" picks the .app; "Choose folder…" the folder holding it) and where to save, tick what to convert, and press Start. If macOS says
-the .command file can't be opened, right-click it > Open, or run `chmod +x "Jackbox Patcher.command"` once.
+the .command file can't be opened, follow the big, stupid workaround at the top of the page.
 
 - **SD card:** with the Wii U's SD card in the Mac, the patcher writes the game straight onto it
   (`wiiu/apps/flashplayeremu/swf/<game>/`, e.g. `swf/JackboxPartyPack9/`), puts the latest Flashplayer Emu
@@ -152,7 +152,7 @@ folder (e.g. `swf/TJPPLoader` on the card):
   game once. The banner (boot screen) stays Flashplayer Emu's own, and picking None puts its own name and
   icon back. Restart the console to see the change.
 
-**From Terminal:**
+**Wanna make life hard and use the Terminal?:**
 
 1. Find the game folder: in Steam, right-click the game > Manage > Browse local files. On a Mac you can
    give the `.app` itself; the patcher finds the loader (`TJSPLoader.swf`, `TJPPLoader.swf`, `Drawful2.swf` …) inside it.
@@ -186,6 +186,8 @@ If you say yes, each patch or Advanced option sends Google Analytics: a random I
 which loader (e.g. `TJPPLoader`; anything else is sent as "other"), the options ticked, how long it took,
 and whether it worked or the kind of problem (e.g. "ffmpeg missing"). Never file or folder names, your
 name, or anything from the game or the SD card. It's all in `analytics.py`.
+
+Yes, the Google Analytics secret is stored in plain text because I couldn't think of a better way to do it without spending money. Please don't abuse that 🤬.
 
 ## What's in here
 
