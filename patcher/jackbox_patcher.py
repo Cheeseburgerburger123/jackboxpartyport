@@ -324,6 +324,7 @@ def copy_game(src, out):
 # ---------------------------------------------------------------- 2. loader
 
 def patch_loader(out, loader, java, ffdec):
+    """Patch the loader in out, keeping the original beside it. False if it was left as it is."""
     import loader_patch
     swf = out / (loader + ".swf")
     with tempfile.TemporaryDirectory() as tmp:
@@ -335,14 +336,14 @@ def patch_loader(out, loader, java, ffdec):
         jl = scripts / "jackboxgames/loader/JBGLoader.as"
         if not ae.is_file():
             log(f"  {swf.name} has no AudioEvent class: left as it is (its sounds may not play)")
-            return
+            return False
         try:
             ae.write_text(loader_patch.patch_audio_event(ae.read_text(encoding="utf-8")), encoding="utf-8")
             if jl.is_file():
                 jl.write_text(loader_patch.patch_jbg_loader(jl.read_text(encoding="utf-8")), encoding="utf-8")
         except loader_patch.PatchError as e:
             log(f"  couldn't patch {swf.name}: {e}. Left as it is (its sounds may not play)")
-            return
+            return False
         patched = tmp / swf.name
         cmd = [java, "-jar", str(ffdec), "-replace", str(swf), str(patched)]
         for c in PATCHED_CLASSES:
@@ -355,6 +356,7 @@ def patch_loader(out, loader, java, ffdec):
         shutil.copy2(swf, out / (swf.name + ".orig"))
         shutil.copy2(patched, swf)
     log(f"  {swf.name} patched (the original is kept as {swf.name}.orig)")
+    return True
 
 
 # ---------------------------------------------------------------- 3. configs
@@ -1042,19 +1044,46 @@ def find_patched(folder):
     die(f"no loader SWF (TJSPLoader.swf, TJPPLoader.swf, Drawful2.swf ...) in {out}")
 
 
+def original_loader(out, loader, game=None):
+    """The loader as the game came, to patch again: the one kept beside the patched one, or (a copy patched by
+    hand has none) the original game's. None if there's neither."""
+    orig = out / (loader + ".swf.orig")
+    if orig.is_file():
+        return orig
+    if not game:
+        return None
+    src, src_loader = find_game_root(game)
+    if src_loader.lower() != loader.lower():
+        die(f"the original game is {src_loader}, but the patched folder is {loader}: choose the same game")
+    if src.resolve() == out.resolve():
+        die(f"{src} is the patched copy itself: choose the original game (in Steam: right-click the game > "
+            "Manage > Browse local files)")
+    return src / (src_loader + ".swf")
+
+
 def repatch_loader(out, loader, args, tools):
     """Patch the loader again from its original, so it has this version's sound code."""
-    swf, orig = out / (loader + ".swf"), out / (loader + ".swf.orig")
-    if not orig.is_file():
-        log(f"  no {orig.name}, so the loader is left as it is")
+    swf, orig = out / (loader + ".swf"), original_loader(out, loader, args.game)
+    if orig is None:
+        log(f"  {swf.name} is NOT updated: there's no {swf.name}.orig beside it, so it was patched by hand or with "
+            "something else.\n  Its old sound code can't read the new sound list. Do this again with the original "
+            "game chosen as well.")
         return
-    shutil.copy2(orig, swf)
-    patch_loader(out, loader, tools["java"], get_ffdec(args))
+    with tempfile.TemporaryDirectory() as tmp:
+        before, done = Path(tmp) / swf.name, False
+        shutil.copy2(swf, before)
+        try:
+            shutil.copy2(orig, swf)
+            done = patch_loader(out, loader, tools["java"], get_ffdec(args))
+        finally:
+            if not done:
+                shutil.copy2(before, swf)  # an unpatched loader would be worse than the one that was there
 
 
 def regenerate_index(args):
     """Rebuild fmod/fmod-index.json from the sounds already converted (quick: nothing is converted)."""
     out, loader = find_patched(args.patched)
+    original_loader(out, loader, args.game)  # the wrong game chosen: say so before doing anything
     import fmod_bank
     tools = check_tools(default_args(skip_audio=True, skip_video=True, java=args.java))
     log(f"Game: {loader} in {out}")
@@ -1089,6 +1118,7 @@ def regenerate_index(args):
 def redo_audio(args):
     """Convert the FMOD banks again (deleting the old MP3s) and rebuild the index."""
     out, loader = find_patched(args.patched)
+    original_loader(out, loader, args.game)  # the wrong game chosen: say so before doing anything
     tools = check_tools(default_args(skip_video=True, vgmstream=args.vgmstream, java=args.java))
     log(f"Game: {loader} in {out}")
     if (out / "fmod").is_dir():
@@ -1152,7 +1182,8 @@ def main():
     redo = ap.add_argument_group("redo one part of a game patched before (PATCHED is its folder, e.g. on the "
                                  "SD card: .../flashplayeremu/swf/TJPPLoader)")
     redo.add_argument("--regenerate-sounds", metavar="PATCHED",
-                      help="rebuild the sound list (fmod-index.json) and the loader's sound code; converts nothing")
+                      help="rebuild the sound list (fmod-index.json) and the loader's sound code; converts nothing "
+                           "(for a copy patched by hand, give the original game folder as well)")
     redo.add_argument("--sounds-only", metavar="PATCHED", help="convert the FMOD banks again")
     redo.add_argument("--videos-only", metavar="PATCHED",
                       help="convert the CRIWARE videos again (give the original game folder as well)")

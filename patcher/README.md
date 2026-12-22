@@ -65,20 +65,20 @@ By hand:
    
    Apple Silicon Mac:
    ```bash
-   brew install ffmpeg vgmstream libvoris openjdk
+   brew install ffmpeg vgmstream libvorbis openjdk
    ```
     then follow the note brew prints about linking `openjdk` (so `java -version` works).
    
    Intel Mac:
     ```bash
-   brew install ffmpeg vgmstream libvoris 
+   brew install ffmpeg vgmstream libvorbis 
    ```
 3: (Intel Mac Only) Go to https://adoptium.net/en-GB/download?link=https%3A%2F%2Fgithub.com%2Fadoptium%2Ftemurin25-binaries%2Freleases%2Fdownload%2Fjdk-25.0.5.1%252B2%2FOpenJDK25U-jdk_x64_mac_hotspot_25.0.5.1_2.pkg&vendor=Adoptium&checksum=18c3ecee6bd4bc7aedfb4be196e303d337b951a3e8b0d62a4b4cd4e52aa0b995 and install it.
 
 4: 
+```bash
+python3 -m pip install --user wannacri
 ```
-bash python3 -m pip install --user wannacri
-   ```
 
 FFDec (the Flash decompiler) is downloaded by the patcher the first time it runs.
 
@@ -140,7 +140,8 @@ folder (e.g. `swf/TJPPLoader` on the card):
 
 - **Regenerate FMOD banks:** rebuilds the sound list (`fmod/fmod-index.json`) and the loader's sound code
   from the MP3s already there. Takes seconds and writes little, so it's the one to use after a patcher
-  update that changes how sounds are matched.
+  update that changes how sounds are matched, or when a game uses another game's narrator. For a copy you
+  patched by hand, it asks for the original game too, because its loader has to be patched again.
 - **Patch FMOD only:** converts the sound banks again (the old MP3s are deleted).
 - **Patch CRIWare only:** converts the videos again, from the game chosen in Game folder.
 - **Pick game to autoboot:** lists the games on the SD card; the one you pick starts straight away when
@@ -165,7 +166,8 @@ folder (e.g. `swf/TJPPLoader` on the card):
    the folder is made next to the patcher, named after the game.
 
 Redoing one part: `--regenerate-sounds PATCHED`, `--sounds-only PATCHED`, or
-`--videos-only PATCHED "/path/to/the game folder"`, where PATCHED is the patched game's folder.
+`--videos-only PATCHED "/path/to/the game folder"`, where PATCHED is the patched game's folder. For a copy
+patched by hand, put the original game folder after PATCHED for the first two as well.
 Autoboot: `--list-games /Volumes/<card>`, then `--autoboot /Volumes/<card> TJPPLoader` (or `none`); put the
 original game's path first to take its name and icon from it.
 

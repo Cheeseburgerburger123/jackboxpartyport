@@ -452,18 +452,43 @@ class App:
         if not folder:
             return
         try:
-            jp.find_patched(folder)
+            out, loader = jp.find_patched(folder)
+            if what != "video" and jp.original_loader(out, loader) is None:
+                # Patched by hand: its loader can only be patched again from the original game's.
+                game = self.original_game(out, loader, game)
+                if not game:
+                    return
         except jp.PatcherError as e:
             messagebox.showerror("Patcher", str(e))
             return
         args = jp.default_args(patched=folder, game=game or None)
         fn = {"regen": jp.regenerate_index, "audio": jp.redo_audio, "video": jp.redo_video}[what]
+        card = self.card.get().strip()  # (read here: the job runs on a thread of its own)
         self.run_job(fn, args, lambda out: f"Done. {out.name} is updated."
-                     + (" Eject the card before taking it out." if self.card.get().strip()
-                        and str(out).startswith(self.card.get().strip()) else ""),
+                     + (" Eject the card before taking it out." if card and str(out).startswith(card) else ""),
                      stat=("advanced", dict(action={"regen": "regenerate_fmod", "audio": "patch_fmod_only",
                                                     "video": "patch_criware_only"}[what],
                                             loader=jp.folder_loader(folder) or "other")))
+
+    def original_game(self, out, loader, game):
+        """The original of a game patched by hand: the one in the main window if it's the same game, or one the
+        person chooses now. None if they'd rather not."""
+        if game:
+            try:
+                if jp.original_loader(out, loader, game) is not None:
+                    return game
+            except jp.PatcherError:
+                pass  # another game is chosen there
+        if not messagebox.askokcancel(
+                "Patcher", f"{out.name} was patched by hand (there's no {loader}.swf.orig in it), so its loader has "
+                           "to be patched again from the original game.\n\nChoose the original game's folder next. "
+                           "In Steam: right-click the game > Manage > Browse local files."):
+            return None
+        game = filedialog.askdirectory(title="The original game's folder")
+        if not game:
+            return None
+        jp.original_loader(out, loader, game)  # the wrong game: the caller shows why
+        return game
 
     @staticmethod
     def loader_kind(name):
