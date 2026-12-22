@@ -19,6 +19,8 @@ Trivia Murder Party 3 does not work and never will work (with this project at le
 
 The **[Jackbox patcher](https://github.com/Cheeseburgerburger123/jackboxpartyport/tree/jackbox/patcher)** does steps 1 to 3 for you. It works best on a Mac, however can work on Windows or Linux provided you install the prerequisites yourself (Note: The only computer I own with an SD Reader is a Mac, so that's where the entire project has been happening, and what the patcher is optimised for. If someone with a Windows or Linux PC that actually has an SD reader wants to contribute, feel free to submit a PR with any fixes!). Point it at your copy of the game and your Wii U's SD card. It converts the sounds and videos, patches the loader and configs, puts the right Flashplayer Emu build on the card, and can make it start the game straight away. Its [README](https://github.com/Cheeseburgerburger123/jackboxpartyport/blob/jackbox/patcher/README.md) says how to get it running. It includes no game files: it only reads your own copy.
 
+Note: macOS will tell you this is likely malware. It isn't, and getting rid of that message would involve me paying over £100 a year for a Apple Signing Certificate.
+
 The steps below are what it does, if you'd rather do them by hand.
 
 ### 1. Download the right build
