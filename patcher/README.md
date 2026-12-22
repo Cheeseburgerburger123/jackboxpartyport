@@ -58,20 +58,20 @@ window, WannaCRI with pip, and it opens the Adoptium page for Java (Eclipse Temu
 Homebrew builds everything from source, which takes much longer. If you say Not now, it's under
 Advanced options > Install prerequisites.
 
-By hand:
+By hand (not recommended):
 
 1. Install [Homebrew](https://brew.sh) if you don't have it.
 2. In Terminal:
    
    Apple Silicon Mac:
    ```bash
-   brew install ffmpeg vgmstream libvorbis openjdk
+   brew install ffmpeg vgmstream libvorbis mpg123 openjdk
    ```
     then follow the note brew prints about linking `openjdk` (so `java -version` works).
    
    Intel Mac:
     ```bash
-   brew install ffmpeg vgmstream libvorbis 
+   brew install ffmpeg vgmstream libvorbis mpg123
    ```
 3: (Intel Mac Only) Go to https://adoptium.net/en-GB/download?link=https%3A%2F%2Fgithub.com%2Fadoptium%2Ftemurin25-binaries%2Freleases%2Fdownload%2Fjdk-25.0.5.1%252B2%2FOpenJDK25U-jdk_x64_mac_hotspot_25.0.5.1_2.pkg&vendor=Adoptium&checksum=18c3ecee6bd4bc7aedfb4be196e303d337b951a3e8b0d62a4b4cd4e52aa0b995 and install it.
 
