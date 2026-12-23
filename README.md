@@ -68,6 +68,7 @@ Controls in Jackbox (the app's normal controls, listed further down):
 | Plus or A | Select (Enter) |
 | B | ESC |
 | GamePad touch screen | Click |
+| **Use GamePad as controller** (button on the GamePad's screen) | Joins the room as a player, so you can play without a phone. Tap it once the room code is showing. Works in Quiplash 3 and Tee K.O. so far. |
 | Minus | Back to the flashplayeremu UI |
 
 If something goes wrong, the app writes a log to `sd:/wiiu/apps/flashplayeremu/log.txt`, which is overwritten each time you start it, so make sure to grab the log first before restarting if you're gonna submit an issue.
