@@ -146,8 +146,8 @@ folder (e.g. `swf/TJPPLoader` on the card):
 
 - **Regenerate FMOD banks:** rebuilds the sound list (`fmod/fmod-index.json`) and the loader's sound code
   from the MP3s already there. Takes seconds and writes little, so it's the one to use after a patcher
-  update that changes how sounds are matched, or when a game uses another game's narrator. For a copy you
-  patched by hand, it asks for the original game too, because its loader has to be patched again.
+  update that changes how sounds are matched, or when a game plays another game's narrator or music. For a
+  copy you patched by hand, it asks for the original game too, because its loader has to be patched again.
 - **Patch FMOD only:** converts the sound banks again (the old MP3s are deleted).
 - **Patch CRIWare only:** converts the videos again, from the game chosen in Game folder.
 - **Pick game to autoboot:** lists the games on the SD card; the one you pick starts straight away when

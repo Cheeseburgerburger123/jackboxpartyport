@@ -108,6 +108,27 @@
          return banks.length;
       }
 
+      // Whether the file belongs to a game (or the menu) other than the one whose banks these are.
+      private static function _isAnothers(file:String, banks:Array) : Boolean
+      {
+         var gameBanks:Object = _fallbackIndex.gameBanks;
+         var g:String = null;
+         var theirs:Array = null;
+         if(gameBanks == null || _bankRank(file,banks) < banks.length)
+         {
+            return false;
+         }
+         for(g in gameBanks)
+         {
+            theirs = gameBanks[g] as Array;
+            if(theirs != null && _bankRank(file,theirs) < theirs.length)
+            {
+               return true;
+            }
+         }
+         return false;
+      }
+
       private static function _findFallback(eventName:String) : Object
       {
          var name:String = eventName;
@@ -128,6 +149,7 @@
          var i:int = 0;
          var entry:Object = null;
          var isMusic:Boolean = false;
+         var ownOnly:Boolean = false;
          if(_fallbackIndex == null || name == null)
          {
             return null;
@@ -190,6 +212,10 @@
          {
             return null;
          }
+         // Music and narrators are each game's own: silence is better than another game's. (Effects can be
+         // shared: a game's settings menu uses the main menu's.)
+         parts = name.toUpperCase().split("/");
+         ownOnly = parts.indexOf("MUSIC") >= 0 || parts.indexOf("HOST") >= 0;
          if(name.indexOf("LOADER/") == 0)
          {
             banks = ["Loader_"];
@@ -214,7 +240,7 @@
                while(i < files.length)
                {
                   score = _bankRank(files[i],banks) * 100000 + (exact ? 0 : 1000 + k.length);
-                  if(score < bestScore)
+                  if(score < bestScore && !(ownOnly && _isAnothers(files[i],banks)))
                   {
                      bestScore = score;
                      bestFile = files[i];
