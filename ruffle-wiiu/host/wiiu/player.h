@@ -1,7 +1,8 @@
 // The GamePad as a player: it joins the game's own room on Jackbox's server as a phone on jackbox.tv does, and what the
 // game shows that phone becomes pages for the GamePad's screen (drawn by ui.c, run by gamepad.c).
 //
-// Quiplash 3 so far, the Party Starter's and Party Pack 7's (the two talk to phones in different ways).
+// Quiplash 3 so far, the Party Starter's and Party Pack 7's (the two talk to phones in different ways), and the Party
+// Starter's Tee K.O.
 //
 // Nothing in player.c is Wii U code (it talks through plat_sock_*, rw_core.h), so a PC can run it against a stand-in
 // server.
@@ -13,6 +14,9 @@
 #define PLAYER_TEXT 256     // bytes of one line (UTF-8), its 0 included
 #define PLAYER_CHOICES 8
 #define PLAYER_AVATARS 24
+#define PLAYER_PENS 9    // colours to draw in
+#define PLAYER_WIDTHS 3  // widths to draw with
+#define PLAYER_PAPERS 8  // colours to draw on
 
 typedef enum {
     PLAYER_OFF,
@@ -23,7 +27,9 @@ typedef enum {
     PLAYER_VOTE,  // answers to choose from
     PLAYER_WAIT,  // nothing to do but read message
     PLAYER_END,   // the game is over: play again?
-    PLAYER_GONE   // not in the room (any more): message says why
+    PLAYER_GONE,  // not in the room (any more): message says why
+    PLAYER_DRAW,  // something to draw
+    PLAYER_SHIRT  // a drawing and a slogan to put together on a T-shirt
 } PlayerPage;
 
 // The controls of its pages, as player_press takes them.
@@ -35,7 +41,16 @@ enum {
     PLAYER_CHOICE = 500, // + the answer to vote for
     PLAYER_BUTTON = 510, // + the page's button
     PLAYER_MENU = 520,   // the GamePad's other pages (gamepad.c's)
-    PLAYER_IDS = 521
+    PLAYER_IDEA = 521,   // asks the game for an idea
+    PLAYER_QUOTE = 522,  // the lobby's: what to say after winning (and back from there)
+    PLAYER_PEN = 530,    // + the colour to draw in
+    PLAYER_WIDTH = 540,  // + how wide
+    PLAYER_PAPER = 545,  // + the colour to draw on
+    PLAYER_UNDO = 555,   // takes the last line away
+    PLAYER_SUBMIT = 556, // hands in the drawing, or the T-shirt
+    PLAYER_TURN = 560,   // + 0, 1: the drawing before this one, the next; + 2, 3: the slogan
+    PLAYER_CANVAS = 565, // where the drawing goes (player_pen)
+    PLAYER_IDS = 566
 };
 
 // What a line of message is, as its first letter.
@@ -54,18 +69,35 @@ typedef struct {
     // Writing (and the name).
     char heading[64]; // "Prompt 1 of 2"
     char prompt[700];
+    char hint[32];    // what an empty line says
     int fields, field, max_len;
     char text[PLAYER_FIELDS][PLAYER_TEXT];
     int sent;         // handed in, or voted: the game's next word is awaited
     int quip;         // the game has an answer to spare
+    int idea;         // the game has ideas to give (for drawings too)
+    int quoting;      // it's the victory quote that's being typed
     int shift, symbols;
     // Voting (its prompt is prompt).
     int choices, chosen; // (chosen: -1 before the vote)
     char choice[PLAYER_CHOICES][400];
+    // T-shirts: the ones to vote for, or (PLAYER_SHIRT) the one being put together: shirt[0], choice[0] being its slogan.
+    int shirts;
+    struct {
+        int drawing;  // (doodle.h; -1: not here yet)
+        uint32_t rgb;
+    } shirt[PLAYER_CHOICES];
+    int drawings, drawing_at, slogans, slogan_at; // which of how many
+    // Drawing (an idea for it is prompt).
+    int canvas;       // the drawing (doodle.h)
+    int pen, width, paper; // the ones chosen of player_pens, player_widths, player_papers
+    const uint32_t* line;  // the line being drawn: its points as the drawing keeps them, how many, and which line it is
+    int line_n;
+    uint32_t line_id;
     // The lobby.
     int avatars;
     char avatar_name[PLAYER_AVATARS][24];
     uint8_t avatar_free[PLAYER_AVATARS];
+    int quote;        // a victory quote can be given (2: it was)
     // The buttons below (the lobby, the end, not in a room).
     int buttons;
     char button[3][40];
@@ -81,6 +113,10 @@ void player_room(const char* room);
 void player_frame(void);
 // A control was pressed (PLAYER_*, all but PLAYER_MENU).
 void player_press(int id);
+// The pen is on the canvas at (x, y), in the drawing's units, or (not down) it was lifted.
+void player_pen(int down, float x, float y);
+extern const uint32_t player_pens[PLAYER_PENS], player_papers[PLAYER_PAPERS];
+extern const float player_widths[PLAYER_WIDTHS]; // (in the drawing's units)
 // Leaves the room and takes the pages away.
 void player_stop(void);
 const PlayerView* player_view(void);

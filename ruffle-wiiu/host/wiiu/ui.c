@@ -4,6 +4,7 @@
 // oval and slanted buttons, blue underlined game names. (Our own title and art; the font is Chewy.)
 // Menu music: see content/CREDITS.txt. Port by Charliebear31.
 #include "ui.h"
+#include "doodle.h"
 #include "../rw_core.h"
 #include "font_chewy.h"
 #if __has_include("build_id.h") // (written by the CI workflow: which commit and run this is)
@@ -2451,8 +2452,78 @@ static void text_row(const char* s, int x, int y, int w, int px, int center, uin
     draw_letters(0, g_let_n, (float)x + (center ? ((float)w - tw * (float)px) / 2 : 0), y + (cell - px * 13 / 10) / 2, px, rgb, line);
 }
 
+// Eyes and a mouth, the eyes at (cx, y) and `apart` from the middle.
+static void draw_face(float cx, float y, float r, float apart, int pct) {
+    uint32_t white = darker(0xffffff, pct), black = 0x15151f;
+    for (int k = -1; k <= 1; k += 2) {
+        ellipse(cx + (float)k * apart * r, y, 0.16f * r, 0.2f * r, white, 255);
+        ellipse(cx + (float)k * apart * r, y + 0.04f * r, 0.08f * r, 0.1f * r, black, 255);
+    }
+}
+
+// Tee K.O.'s characters, each a few shapes one over the other, in hundredths of their size from the middle: ellipses
+// (x, y, half as wide, half as high), triangles and four-cornered ones. TWO: also the other way round on the right.
+// Returns 0 if it's none of them.
+static int draw_fighter(const char* name, float cx, float cy, float r, int pct) {
+    enum { O, V3, V4, FACE, TWO = 8 }; // (FACE: how far down, how far apart)
+    typedef struct { uint8_t kind; uint32_t rgb; int8_t at[8]; } Bit;
+    static const struct { const char* name; Bit bit[9]; } WHO[] = {
+        { "baku", { { O | TWO, 0x6f5fa8, { -72, -52, 30, 34 } }, { O | TWO, 0xe9b7c8, { -72, -50, 16, 20 } }, { O, 0x8f7fcb, { 0, -4, 80, 76 } },
+                    { V3 | TWO, 0xfff6dc, { -36, 38, -18, 44, -38, 74 } }, { O, 0x7a6ab8, { 0, 54, 20, 44 } }, { FACE, 0, { -18, 38 } } } },
+        { "blueDemon", { { V3 | TWO, 0xf4e2b0, { -62, -46, -24, -70, -66, -104 } }, { O, 0x3a72e0, { 0, 4, 86, 84 } }, { O, 0x15151f, { 0, 46, 42, 18 } },
+                         { V3 | TWO, 0xffffff, { -34, 60, -14, 60, -24, 32 } }, { V4 | TWO, 0x1d3f8c, { -52, -46, -10, -26, -10, -16, -54, -34 } }, { FACE, 0, { -6, 30 } } } },
+        { "bun", { { O, 0xd9c39c, { 0, 24, 96, 66 } }, { O, 0xf8ecd6, { 0, 16, 92, 64 } }, { O, 0xf8ecd6, { 0, -38, 42, 30 } }, { O, 0xd9c39c, { 0, -60, 16, 11 } },
+                   { O | TWO, 0xf2b2a4, { -56, 34, 14, 9 } }, { O, 0x15151f, { 0, 40, 14, 7 } }, { FACE, 0, { 14, 30 } } } },
+        { "cat", { { V3 | TWO, 0x5c5c70, { -84, -96, -80, -10, -16, -66 } }, { V3 | TWO, 0xe9a5b5, { -74, -76, -70, -30, -36, -60 } }, { O, 0x74748c, { 0, 10, 86, 78 } },
+                   { O | TWO, 0xe8e8f0, { -16, 44, 22, 18 } }, { V3, 0xe07a90, { -9, 28, 9, 28, 0, 40 } }, { V4 | TWO, 0xe8e8f0, { -98, 30, -98, 34, -40, 44, -40, 41 } },
+                   { FACE, 0, { -2, 34 } } } },
+        { "catfish", { { V3, 0x3f6673, { 0, -104, -34, -40, 34, -40 } }, { V4 | TWO, 0x3f6673, { -100, 70, -94, 76, -40, 42, -44, 32 } }, { V4 | TWO, 0x3f6673, { -104, 20, -102, 28, -40, 38, -42, 28 } },
+                       { O, 0x588a9b, { 0, 0, 82, 64 } }, { O, 0xc9dde0, { 0, 36, 58, 28 } }, { O, 0x15151f, { 0, 32, 42, 8 } }, { FACE, 0, { -14, 46 } } } },
+        { "crow", { { V3, 0x23232f, { -10, -104, -30, -60, 14, -66 } }, { V3, 0x23232f, { 18, -100, -6, -60, 32, -58 } }, { O, 0x2f2f40, { 0, 6, 80, 82 } }, { V4 | TWO, 0x23232f, { -76, -4, -104, 60, -72, 62, -52, 40 } },
+                    { V3, 0xd98f1a, { -26, 26, 26, 26, 0, 76 } }, { V3, 0xffb82e, { -30, 22, 30, 22, 0, 50 } }, { FACE, 0, { -8, 32 } } } },
+        { "dog", { { O, 0xd49a58, { 0, 4, 80, 82 } }, { O | TWO, 0x7c4a24, { -76, -8, 24, 56 } }, { O, 0xf5dfbe, { 0, 42, 44, 34 } }, { O, 0x15151f, { 0, 24, 18, 12 } },
+                   { O, 0xe8707c, { 0, 66, 12, 16 } }, { FACE, 0, { -14, 34 } } } },
+        { "fire", { { V3, 0xe8401c, { -20, -104, -78, 10, 40, 0 } }, { V3 | TWO, 0xe8401c, { -86, -50, -84, 40, -30, 20 } }, { O, 0xe8401c, { 0, 30, 84, 64 } }, { V3, 0xffa21c, { 8, -56, -46, 26, 48, 26 } },
+                    { O, 0xffa21c, { 0, 42, 58, 48 } }, { O, 0xffe45c, { 0, 60, 34, 28 } }, { O, 0x15151f, { 0, 62, 14, 7 } }, { FACE, 0, { 28, 28 } } } },
+        { "fox", { { V3 | TWO, 0xe06a22, { -86, -100, -84, 0, -8, -60 } }, { V3 | TWO, 0x3a2418, { -80, -84, -74, -52, -52, -66 } }, { O, 0xef7d2c, { 0, 4, 86, 74 } }, { O | TWO, 0xfff2e2, { -46, 34, 34, 32 } },
+                   { V3, 0xfff2e2, { -40, 30, 40, 30, 0, 90 } }, { O, 0x15151f, { 0, 74, 13, 10 } }, { FACE, 0, { 0, 36 } } } },
+        { "hair", { { V4 | TWO, 0x3a2416, { -80, -30, -90, 98, -52, 80, -40, 0 } }, { V4, 0x3a2416, { -46, 30, -34, 102, 34, 102, 46, 30 } }, { O, 0x53351f, { 0, -8, 82, 86 } }, { V4 | TWO, 0x6e4a2c, { -8, -92, -4, -92, -46, -20, -58, -20 } },
+                    { O, 0xf0c8a0, { 0, 14, 44, 30 } }, { O, 0x15151f, { 0, 34, 12, 5 } }, { FACE, 0, { 10, 22 } } } },
+        { "kappa", { { O, 0x57a83f, { 0, 14, 82, 78 } }, { V3 | TWO, 0x24421c, { -84, -30, -30, -62, -62, 8 } }, { V3 | TWO, 0x24421c, { -46, -56, 0, -62, -22, -6 } }, { O, 0x24421c, { 0, -56, 66, 20 } },
+                     { O, 0x9fe0f2, { 0, -64, 46, 13 } }, { V4, 0xf5cf3c, { -30, 34, 30, 34, 18, 58, -18, 58 } }, { FACE, 0, { 12, 38 } } } },
+        { "monkey", { { O | TWO, 0x6e4425, { -80, -6, 24, 28 } }, { O | TWO, 0xe9bf94, { -80, -6, 13, 16 } }, { O, 0x83532f, { 0, 0, 80, 84 } }, { O | TWO, 0xe9bf94, { -28, -12, 34, 32 } },
+                      { O, 0xe9bf94, { 0, 40, 52, 36 } }, { O | TWO, 0x15151f, { -7, 26, 3, 4 } }, { O, 0x15151f, { 0, 52, 26, 7 } }, { FACE, 0, { -12, 28 } } } },
+        { "raccoon", { { V3 | TWO, 0x6e6e7a, { -80, -92, -82, -14, -22, -66 } }, { O, 0x9a9aa8, { 0, 6, 88, 76 } }, { O | TWO, 0x32323e, { -38, 0, 36, 24 } }, { O, 0xf0f0f4, { 0, 42, 38, 28 } },
+                       { O, 0x15151f, { 0, 30, 13, 10 } }, { FACE, 0, { 0, 36 } } } },
+        { "redDemon", { { V3, 0xf4e2b0, { -20, -66, 20, -66, 0, -112 } }, { O | TWO, 0x15151f, { -58, -40, 30, 26 } }, { O, 0xdc3a30, { 0, 6, 86, 82 } }, { O, 0x15151f, { 0, 48, 42, 18 } },
+                        { V3 | TWO, 0xffffff, { -36, 36, -16, 36, -26, 62 } }, { V4 | TWO, 0x7c1812, { -52, -46, -10, -26, -10, -16, -54, -34 } }, { FACE, 0, { -6, 30 } } } },
+        { "snake", { { O, 0x3c8a35, { 0, 72, 92, 28 } }, { O, 0x55b04a, { 0, 48, 74, 26 } }, { O, 0x3c8a35, { 0, 26, 54, 24 } }, { V4, 0xe0344a, { -3, 6, 3, 6, 3, 38, -3, 38 } },
+                     { V3 | TWO, 0xe0344a, { -3, 30, 3, 34, -14, 50 } }, { O, 0x66c95a, { 0, -36, 58, 52 } }, { FACE, 0, { -44, 28 } } } },
+        { "umbrella", { { V4, 0xd8a86a, { -8, 40, 8, 40, 8, 104, -8, 104 } }, { V3, 0xc23a56, { 0, -108, -84, 48, 84, 48 } }, { V3, 0xe2647c, { 0, -108, -30, 48, 30, 48 } }, { O, 0xc23a56, { 0, 48, 84, 12 } },
+                        { O, 0xffffff, { 0, -6, 24, 26 } }, { O, 0x15151f, { 0, -2, 12, 14 } }, { V4, 0xf08a9a, { -12, 26, 12, 26, 10, 66, -10, 66 } } } },
+    };
+    for (size_t i = 0; i < sizeof(WHO) / sizeof(WHO[0]); i++) {
+        if (strcmp(name, WHO[i].name)) continue;
+        for (int b = 0; b < 9 && (WHO[i].bit[b].rgb || WHO[i].bit[b].kind); b++) {
+            const Bit* bit = &WHO[i].bit[b];
+            uint32_t rgb = darker(bit->rgb, pct);
+            int kind = bit->kind & ~TWO;
+            for (int side = 1; side >= (bit->kind & TWO ? -1 : 1); side -= 2) {
+                float at[8];
+                for (int k = 0; k < 8; k++) at[k] = (k & 1 ? cy : cx) + (float)bit->at[k] * (k & 1 ? 0.01f : 0.01f * (float)side) * r;
+                if (kind == O) ellipse(at[0], at[1], (float)bit->at[2] * 0.01f * r, (float)bit->at[3] * 0.01f * r, rgb, 255);
+                else if (kind == FACE) draw_face(cx, cy + (float)bit->at[0] * 0.01f * r, r, (float)bit->at[1] * 0.01f, pct);
+                else polygon(at, kind == V3 ? 3 : 4, rgb, 255);
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+
 // The players' characters, as plain shapes with a face. pct: how bright.
 static void draw_character(const char* name, float cx, float cy, float r, int pct) {
+    if (draw_fighter(name, cx, cy, r, pct)) return;
     enum { DISC, CACTUS, COFFIN, KITTEN, MOON, POOP, STAR, TEAR, TRICLOPS };
     static const struct { const char* name; uint32_t rgb; int shape; } WHO[] = {
         { "blue", 0x2f7df0, DISC }, { "green", 0x35c24a, DISC }, { "orange", 0xff8c1a, DISC }, { "pink", 0xff7ec0, DISC },
@@ -2530,6 +2601,10 @@ static void draw_character(const char* name, float cx, float cy, float r, int pc
 #define KB_H 232     // the keyboard, at the bottom
 #define KB_BG 0x14141f
 #define TOP_H 52     // the top row: a heading, buttons on the right
+#define CANVAS 416   // where drawings are made: a square
+#define CANVAS_X 219
+#define CANVAS_Y 58
+#define TOOLS_X 646  // the column on its right
 
 static int typing(const PlayerView* v) {
     return v->page == PLAYER_WRITE || v->page == PLAYER_NAME;
@@ -2553,6 +2628,29 @@ static int player_rect(const PlayerView* v, int id, int w, int h, int* r) {
     } else if (id == PLAYER_QUIP) {
         if (v->page != PLAYER_WRITE || !v->quip) return 0;
         rw = 180; rh = 42; x = w - 124 - 8 - 10 - rw; y = 6;
+    } else if (id == PLAYER_IDEA) {
+        if (!v->idea || (v->page != PLAYER_WRITE && v->page != PLAYER_DRAW)) return 0;
+        if (v->page == PLAYER_WRITE) { rw = 210; rh = 42; x = w - 124 - 8 - 10 - rw; y = 6; }
+        else { x = TOOLS_X; rw = 198; rh = 58; y = 208; }
+    } else if (id == PLAYER_QUOTE) {
+        if (!v->quote || (v->page != PLAYER_LOBBY && !v->quoting)) return 0;
+        rw = 190; rh = 42; x = w - 124 - 8 - 10 - rw; y = 6;
+    } else if (id >= PLAYER_PEN && id <= PLAYER_UNDO) {
+        if (v->page != PLAYER_DRAW) return 0;
+        if ((i = id - PLAYER_PEN) < PLAYER_PENS) { x = 8 + i % 3 * 68; rw = 66; y = CANVAS_Y + i / 3 * 74; rh = 72; }
+        else if ((i = id - PLAYER_WIDTH) >= 0 && i < PLAYER_WIDTHS) { x = 8 + i * 68; rw = 66; y = 288; rh = 72; }
+        else if ((i = id - PLAYER_PAPER) >= 0 && i < PLAYER_PAPERS) { x = TOOLS_X - 2 + i % 4 * 51; rw = 49; y = 84 + i / 4 * 58; rh = 56; }
+        else if (id == PLAYER_UNDO) { x = 10; rw = 198; y = 376; rh = 96; }
+        else return 0;
+    } else if (id == PLAYER_SUBMIT) {
+        if (v->page != PLAYER_DRAW && v->page != PLAYER_SHIRT) return 0;
+        x = TOOLS_X; rw = 198; y = 376; rh = 96;
+    } else if ((i = id - PLAYER_TURN) >= 0 && i < 4) {
+        if (v->page != PLAYER_SHIRT || v->sent || (i < 2 ? v->drawings : v->slogans) < 2) return 0;
+        x = i & 1 ? 548 : 14; rw = 80; y = i < 2 ? 206 : 364; rh = i < 2 ? 116 : 106;
+    } else if (id == PLAYER_CANVAS) {
+        if (v->page != PLAYER_DRAW) return 0;
+        x = CANVAS_X; y = CANVAS_Y; rw = rh = CANVAS;
     } else if ((i = id - PLAYER_PICK) >= 0 && i < PLAYER_AVATARS) {
         if (v->page != PLAYER_LOBBY || i >= v->avatars) return 0;
         int rows = (v->avatars + 7) / 8;
@@ -2560,9 +2658,10 @@ static int player_rect(const PlayerView* v, int id, int w, int h, int* r) {
         x = 14 + i % 8 * rw; y = TOP_H + 8 + i / 8 * rh;
     } else if ((i = id - PLAYER_CHOICE) >= 0 && i < PLAYER_CHOICES) {
         if (v->page != PLAYER_VOTE || i >= v->choices) return 0;
-        int cols = v->choices == 1 ? 1 : 2, rows = (v->choices + cols - 1) / cols, area = h - 42 - 156;
+        int cols = v->choices == 1 ? 1 : v->shirts && v->choices > 4 ? 4 : v->shirts && v->choices == 3 ? 3 : 2;
+        int rows = (v->choices + cols - 1) / cols, top = v->prompt[0] ? 156 : TOP_H + 4, area = h - 42 - top;
         rw = (w - 28 - (cols - 1) * 12) / cols; rh = (area - (rows - 1) * 10) / rows;
-        x = 14 + i % cols * (rw + 12); y = 156 + i / cols * (rh + 10);
+        x = 14 + i % cols * (rw + 12); y = top + i / cols * (rh + 10);
     } else if ((i = id - PLAYER_BUTTON) >= 0 && i < 3) {
         if (i >= v->buttons) return 0;
         if (v->page == PLAYER_END) { rw = 390; rh = 110; y = 200; }
@@ -2580,7 +2679,7 @@ int ui_player_hit(const PlayerView* v, int w, int h, int x, int y) {
         int r[4];
         if (!player_rect(v, id, w, h, r)) continue;
         // (a little room around each, but not between keys)
-        int m = id < PLAYER_KEY + PLAYER_KEYS ? 0 : id < PLAYER_QUIP ? 1 : 5;
+        int m = id < PLAYER_KEY + PLAYER_KEYS ? 0 : id < PLAYER_QUIP || (id >= PLAYER_PEN && id < PLAYER_UNDO) ? 1 : id == PLAYER_CANVAS ? 8 : 5;
         if (x >= r[0] - m && x < r[0] + r[2] + m && y >= r[1] - m && y < r[1] + r[3] + m) return id;
     }
     return -1;
@@ -2640,9 +2739,9 @@ static void draw_field(const PlayerView* v, int i, int w, int h) {
     int cw = 44, room = r[2] - 34 - cw;
     text_row(count, r[0] + r[2] - cw - 8, r[1] + (r[3] - 22 * 13 / 10) / 2, cw, 22, 1, left <= 5 ? 0xc02020 : 0x8a8a9a, NO_LINE);
     if (!v->text[i][0]) {
-        char hint[32] = "Type your answer";
-        if (v->page == PLAYER_NAME) hint[0] = 0;
-        else if (v->fields > 1) snprintf(hint, sizeof(hint), "Line %d", i + 1);
+        char hint[sizeof(v->hint)];
+        snprintf(hint, sizeof(hint), "%s", v->page == PLAYER_NAME ? "" : v->hint);
+        if (v->page != PLAYER_NAME && v->fields > 1) snprintf(hint, sizeof(hint), "Line %d", i + 1);
         text_row(hint, r[0] + 22, r[1] + (r[3] - px * 13 / 10) / 2, room, px, 0, 0xb0b0bc, NO_LINE);
     }
     set_letters(v->text[i]);
@@ -2655,6 +2754,309 @@ static void draw_field(const PlayerView* v, int i, int w, int h) {
 
 static void dark_box(int x, int y, int w, int h) {
     rrect_a(x, y, w, h, 14, 0x000000, 180);
+}
+
+// ---- drawings (doodle.h). A line is as wide all along and round at its ends and corners. It's drawn piece by piece,
+// from one point to the next, and never covers a pixel twice: g_ink says how much of each it covers so far. So it comes
+// out the same whether it's drawn all at once, as the pen goes along, or only a part of it over again.
+
+static uint8_t g_ink[CANVAS * CANVAS];
+
+typedef struct { int x0, y0, x1, y1; } Area; // (up to x1 and y1, without them; from its Sheet's corner)
+typedef struct {
+    int x, y, w, h; // where on the canvas (at most CANVAS wide and high)
+    float s;        // pixels to a unit
+} Sheet;
+
+static int nothing(const Area* a) {
+    return a->x1 <= a->x0 || a->y1 <= a->y0;
+}
+
+static Area both(Area a, Area b) {
+    if (nothing(&a)) return b;
+    if (nothing(&b)) return a;
+    return (Area){ a.x0 < b.x0 ? a.x0 : b.x0, a.y0 < b.y0 ? a.y0 : b.y0, a.x1 > b.x1 ? a.x1 : b.x1, a.y1 > b.y1 ? a.y1 : b.y1 };
+}
+
+static Area overlap(Area a, Area b) {
+    return (Area){ a.x0 > b.x0 ? a.x0 : b.x0, a.y0 > b.y0 ? a.y0 : b.y0, a.x1 < b.x1 ? a.x1 : b.x1, a.y1 < b.y1 ? a.y1 : b.y1 };
+}
+
+// The pixels something from (x0, y0) to (x1, y1), in pixels, can reach.
+static Area area_of(const Sheet* at, float x0, float y0, float x1, float y1) {
+    return overlap((Area){ (int)floorf(x0) - 1, (int)floorf(y0) - 1, (int)ceilf(x1) + 1, (int)ceilf(y1) + 1 }, (Area){ 0, 0, at->w, at->h });
+}
+
+// The same for a line's pieces up to its points [from, n).
+static Area line_area(const Sheet* at, const uint32_t* p, int from, int n, float steps, float weight) {
+    uint32_t x0 = 0xffff, y0 = 0xffff, x1 = 0, y1 = 0;
+    float s = at->s / steps, r = weight * at->s / 2;
+    if (from >= n) return (Area){ 0, 0, 0, 0 };
+    for (int i = from ? from - 1 : 0; i < n; i++) {
+        uint32_t x = p[i] >> 16, y = p[i] & 0xffff;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+    }
+    return area_of(at, (float)x0 * s - r, (float)y0 * s - r, (float)x1 * s + r, (float)y1 * s + r);
+}
+
+static void clear_ink(const Area* a) {
+    for (int y = a->y0; y < a->y1; y++) memset(g_ink + (size_t)y * CANVAS + a->x0, 0, (size_t)(a->x1 - a->x0));
+}
+
+// From (ax, ay) to (bx, by), r pixels to each side.
+static void ink_piece(const Sheet* at, const Area* part, float ax, float ay, float bx, float by, float r, uint32_t rgb) {
+    int red = (int)(rgb >> 16 & 255), green = (int)(rgb >> 8 & 255), blue = (int)(rgb & 255);
+    float dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy, per = len2 > 0 ? 1.0f / len2 : 0;
+    float out = r + 0.5f, out2 = out * out, in2 = r > 0.5f ? (r - 0.5f) * (r - 0.5f) : -1;
+    float left = fminf(ax, bx) - out, right = fmaxf(ax, bx) + out;
+    int y0 = (int)floorf(fminf(ay, by) - out), y1 = (int)ceilf(fmaxf(ay, by) + out);
+    if (y0 < part->y0) y0 = part->y0;
+    if (y1 > part->y1) y1 = part->y1;
+    // (a long slanting one: what each row has of it)
+    int slant = fabsf(dx) > out * 2 && fabsf(dy) > out * 2;
+    float along = slant ? dx / dy : 0, wide = slant ? out * sqrtf(len2) / fabsf(dy) + 1 : 0;
+    for (int y = y0; y < y1; y++) {
+        float qy = (float)y + 0.5f - ay, lo = left, hi = right;
+        if (slant) {
+            lo = fmaxf(lo, ax + qy * along - wide);
+            hi = fminf(hi, ax + qy * along + wide);
+        }
+        int x0 = (int)floorf(lo), x1 = (int)ceilf(hi);
+        if (x0 < part->x0) x0 = part->x0;
+        if (x1 > part->x1) x1 = part->x1;
+        uint8_t* ink = g_ink + (size_t)y * CANVAS + x0;
+        uint8_t* p = C + ((size_t)(at->y + y) * CW + at->x + x0) * 4;
+        for (int x = x0; x < x1; x++, ink++, p += 4) {
+            if (*ink == 255) continue;
+            float qx = (float)x + 0.5f - ax, t = (qx * dx + qy * dy) * per;
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            float ex = qx - t * dx, ey = qy - t * dy, d2 = ex * ex + ey * ey;
+            if (d2 >= out2) continue;
+            int c = d2 <= in2 ? 255 : (int)((out - sqrtf(d2)) * 255.0f + 0.5f);
+            if (c > 255) c = 255;
+            if (c <= *ink) continue;
+            int more = c - *ink, rest = 255 - *ink;
+            p[0] = (uint8_t)(p[0] + (red - p[0]) * more / rest);
+            p[1] = (uint8_t)(p[1] + (green - p[1]) * more / rest);
+            p[2] = (uint8_t)(p[2] + (blue - p[2]) * more / rest);
+            *ink = (uint8_t)c;
+        }
+    }
+}
+
+// The pieces up to a line's points [from, n) (the first point is a dot).
+static void ink_line(const Sheet* at, const Area* part, const uint32_t* p, int from, int n, float steps, float weight, uint32_t rgb) {
+    float s = at->s / steps, r = weight * at->s / 2;
+    for (int i = from; i < n; i++) {
+        uint32_t a = p[i ? i - 1 : 0], b = p[i];
+        ink_piece(at, part, (float)(a >> 16) * s, (float)(a & 0xffff) * s, (float)(b >> 16) * s, (float)(b & 0xffff) * s, r, rgb);
+    }
+}
+
+// The part of a drawing that's in this area, over the paper (which is there already).
+static void draw_doodle(const Doodle* d, const Sheet* at, Area part, uint32_t paper) {
+    DoodleLine l;
+    for (int layer = 0, top = 0; layer <= top; layer++)
+        for (const uint32_t* p = doodle_lines(d); (p = doodle_next(d, p, &l));) {
+            if (l.layer > top) top = l.layer;
+            if (l.layer != layer) continue;
+            Area a = overlap(line_area(at, l.p, 0, l.n, d->steps, l.weight), part);
+            if (nothing(&a)) continue;
+            clear_ink(&a);
+            ink_line(at, &a, l.p, 0, l.n, d->steps, l.weight, l.eraser ? paper : l.rgb);
+        }
+}
+
+// A drawing's place in a square of this size: all of it, in the middle.
+static Sheet sheet_in(const Doodle* d, int x, int y, int size) {
+    int most = d->w > d->h ? d->w : d->h;
+    Sheet at = { .s = (float)size / (float)most };
+    at.w = d->w == most ? size : (int)((float)d->w * at.s);
+    at.h = d->h == most ? size : (int)((float)d->h * at.s);
+    if (at.w < 1) at.w = 1;
+    if (at.h < 1) at.h = 1;
+    at.x = x + (size - at.w) / 2;
+    at.y = y + (size - at.h) / 2;
+    return at;
+}
+
+int ui_player_pen(const PlayerView* v, int w, int h, float x, float y, float* ux, float* uy) {
+    int r[4];
+    const Doodle* d = doodle_at(v->canvas);
+    if (!d || !player_rect(v, PLAYER_CANVAS, w, h, r)) return 0;
+    Sheet at = sheet_in(d, r[0], r[1], r[2]);
+    *ux = (x - (float)at.x) / at.s;
+    *uy = (y - (float)at.y) / at.s;
+    return 1;
+}
+
+// The drawing being made, as far as it isn't on the page yet (all: none of it is). Returns 0 if nothing changed, else
+// where goes to *changed.
+static int draw_canvas(const PlayerView* v, int w, int h, int all, UiRect* changed) {
+    static struct {
+        int doodle, w, h, lines, paper, line_n;
+        uint32_t serial, line_id;
+        Area line; // what the line being drawn covers
+    } was;
+    int r[4];
+    const Doodle* d = doodle_at(v->canvas);
+    if (!d || !player_rect(v, PLAYER_CANVAS, w, h, r)) return 0;
+    Sheet at = sheet_in(d, r[0], r[1], r[2]);
+    Area whole = { 0, 0, at.w, at.h }, old = { 0, 0, 0, 0 }, added = old;
+    uint32_t paper = player_papers[v->paper];
+    int from = was.line_n, other = !all && (was.doodle != v->canvas || was.w != at.w || was.h != at.h);
+    if (other) rect(r[0], r[1], r[2], r[3], KB_BG, 255); // (it can have another shape)
+    // What has to be drawn over again: where lines came or went, and the line being drawn once it's lifted (it's one of
+    // the drawing's now, with fewer points).
+    if (all || other || was.paper != v->paper || (was.serial != d->serial && was.serial != d->before)) {
+        old = whole;
+        from = 0;
+    } else {
+        DoodleLine l;
+        int i = 0, lines = was.lines;
+        if (was.serial != d->serial) {
+            lines--;
+            old = area_of(&at, d->cut[0] * at.s, d->cut[1] * at.s, d->cut[2] * at.s, d->cut[3] * at.s);
+        }
+        for (const uint32_t* p = doodle_lines(d); (p = doodle_next(d, p, &l)); i++)
+            if (i >= lines) old = both(old, line_area(&at, l.p, 0, l.n, d->steps, l.weight));
+        if (from && (v->line_id != was.line_id || v->line_n < from)) {
+            old = both(old, was.line);
+            from = 0;
+        }
+    }
+    if (!nothing(&old)) {
+        rect(at.x + old.x0, at.y + old.y0, old.x1 - old.x0, old.y1 - old.y0, paper, 255);
+        draw_doodle(d, &at, old, paper);
+    }
+    if (v->line_n) {
+        uint32_t rgb = player_pens[v->pen];
+        float weight = player_widths[v->width];
+        if (!from) {
+            memset(g_ink, 0, sizeof(g_ink));
+            was.line = added;
+        } else if (!nothing(&old)) {
+            clear_ink(&old);
+            ink_line(&at, &old, v->line, 0, from, d->steps, weight, rgb);
+        }
+        added = line_area(&at, v->line, from, v->line_n, d->steps, weight);
+        ink_line(&at, &added, v->line, from, v->line_n, d->steps, weight, rgb);
+        was.line = both(was.line, added);
+    }
+    was.doodle = v->canvas;
+    was.w = at.w;
+    was.h = at.h;
+    was.lines = d->lines;
+    was.paper = v->paper;
+    was.serial = d->serial;
+    was.line_id = v->line_id;
+    was.line_n = v->line_n;
+    old = both(old, added);
+    if (nothing(&old)) return 0;
+    *changed = other ? (UiRect){ r[0], r[1], r[2], r[3] } : (UiRect){ at.x + old.x0, at.y + old.y0, old.x1 - old.x0, old.y1 - old.y0 };
+    return 1;
+}
+
+// What there is to draw with, all of it opaque: each is also drawn over itself.
+#define TOOLS (PLAYER_SUBMIT - PLAYER_PEN + 2)
+static int tool_id(int i) {
+    return i == TOOLS - 1 ? PLAYER_IDEA : PLAYER_PEN + i;
+}
+
+static void draw_tool(const PlayerView* v, int id, int w, int h, int pressed) {
+    int r[4], i, off = v->sent || v->offline, button = id >= PLAYER_UNDO || id == PLAYER_IDEA;
+    const Doodle* d = doodle_at(v->canvas);
+    if (!player_rect(v, id, w, h, r)) return;
+    rect(r[0], r[1], r[2] + (button ? 3 : 0), r[3] + (button ? 4 : 0), KB_BG, 255); // (and a button's shadow)
+    if (id == PLAYER_IDEA) {
+        player_button(v, id, w, h, off ? 0x404048 : darker(ORANGE, 80), "Give me an idea", 25, pressed);
+    } else if (id == PLAYER_UNDO) {
+        player_button(v, id, w, h, off || !d || !d->lines ? 0x404048 : darker(BLUE, 80), "Undo", 38, pressed);
+    } else if (id == PLAYER_SUBMIT) {
+        player_button(v, id, w, h, off || !d || !d->lines ? 0x404048 : darker(GREEN, 75), "Submit", 38, pressed);
+    } else {
+        int chosen = id == PLAYER_PEN + v->pen || id == PLAYER_WIDTH + v->width || id == PLAYER_PAPER + v->paper;
+        int ring = chosen ? 5 : pressed == id ? 4 : 2;
+        uint32_t c = chosen ? YELLOW : pressed == id ? WHITE : 0x5a5a70, fill;
+        int x = r[0] + 3, y = r[1] + 3, rw = r[2] - 6, rh = r[3] - 6;
+        if ((i = id - PLAYER_PEN) < PLAYER_PENS) fill = player_pens[i];
+        else if ((i = id - PLAYER_PAPER) >= 0) fill = player_papers[i];
+        else fill = player_papers[v->paper];
+        if (chosen) x -= 2, y -= 2, rw += 4, rh += 4;
+        rrect_a(x, y, rw, rh, 13, off ? darker(c, 50) : c, 255);
+        rrect_a(x + ring, y + ring, rw - 2 * ring, rh - 2 * ring, 13 - ring, KB_BG, 255);
+        int in = chosen ? ring + 2 : ring;
+        rrect_a(x + in, y + in, rw - 2 * in, rh - 2 * in, 13 - in, off ? darker(fill, 50) : fill, 255);
+        if ((i = id - PLAYER_WIDTH) >= 0 && i < PLAYER_WIDTHS) { // (as wide as it draws)
+            float dot = player_widths[i] * (d ? sheet_in(d, 0, 0, CANVAS).s : 1) / 2;
+            uint32_t ink = player_pens[v->pen];
+            ellipse((float)x + (float)rw / 2, (float)y + (float)rh / 2, dot + 1.5f, dot + 1.5f, 0x8a8a9a, 255);
+            ellipse((float)x + (float)rw / 2, (float)y + (float)rh / 2, dot, dot, off ? darker(ink, 50) : ink, 255);
+        }
+    }
+}
+
+// Moves the sides of a convex shape outwards.
+static void grow(const float* xy, int n, float by, float* out) {
+    float area = 0;
+    for (int i = 0, j = n - 1; i < n; j = i++) area += xy[j * 2] * xy[i * 2 + 1] - xy[i * 2] * xy[j * 2 + 1];
+    if (area < 0) by = -by;
+    for (int i = 0; i < n; i++) {
+        int a = (i + n - 1) % n, b = (i + 1) % n;
+        float ux = xy[i * 2] - xy[a * 2], uy = xy[i * 2 + 1] - xy[a * 2 + 1], vx = xy[b * 2] - xy[i * 2], vy = xy[b * 2 + 1] - xy[i * 2 + 1];
+        float ul = sqrtf(ux * ux + uy * uy), vl = sqrtf(vx * vx + vy * vy);
+        ux /= ul, uy /= ul, vx /= vl, vy /= vl;
+        float k = by / (1 + ux * vx + uy * vy); // (the corner of the two moved sides)
+        out[i * 2] = xy[i * 2] + (uy + vy) * k;
+        out[i * 2 + 1] = xy[i * 2 + 1] - (ux + vx) * k;
+    }
+}
+
+// A T-shirt, in hundredths of its width from the middle of its top edge: the body and a sleeve.
+#define SHIRT_H 0.88f // (how high it is)
+#define COLLAR_H 0.044f // (and how far its collar sticks out above that)
+static void shirt_shape(float cx, float y, float w, float by, uint32_t rgb) {
+    static const float BODY[12] = { -0.15f, 0, 0.15f, 0, 0.31f, 0.055f, 0.295f, SHIRT_H, -0.295f, SHIRT_H, -0.31f, 0.055f };
+    static const float SLEEVE[10] = { 0.2f, 0.0175f, 0.33f, 0.062f, 0.49f, 0.31f, 0.375f, 0.385f, 0.24f, 0.2f };
+    float at[12], more[12];
+    for (int part = -1; part <= 1; part++) { // (a sleeve, the body, the other sleeve)
+        int n = part ? 5 : 6;
+        for (int i = 0; i < n; i++) {
+            at[i * 2] = cx + (part ? SLEEVE[i * 2] * (float)part : BODY[i * 2]) * w;
+            at[i * 2 + 1] = y + (part ? SLEEVE : BODY)[i * 2 + 1] * w;
+        }
+        grow(at, n, by, more);
+        polygon(more, n, rgb, 255);
+    }
+}
+
+// A T-shirt with a drawing (-1: it isn't here yet) and a slogan, as big as fits.
+static void draw_shirt(int x, int y, int w, int h, int drawing, uint32_t rgb, const char* slogan) {
+    float sw = fminf((float)(w - 8), (float)(h - 8) / (SHIRT_H + COLLAR_H)), cx = (float)x + (float)w / 2;
+    float top = (float)y + ((float)h - sw * (SHIRT_H - COLLAR_H)) / 2;
+    int light = (int)(rgb >> 16 & 255) * 3 + (int)(rgb >> 8 & 255) * 6 + (int)(rgb & 255) > 1500;
+    uint32_t edge = light ? darker(rgb, 60) : 0xb8b8c8, ink = light ? 0x181828 : 0xffffff;
+    shirt_shape(cx, top, sw, 3, edge);
+    shirt_shape(cx, top, sw, 0, rgb);
+    ellipse(cx, top + 0.052f * sw - COLLAR_H * sw, 0.135f * sw, 0.052f * sw, edge, 255);
+    ellipse(cx, top + 0.002f * sw, 0.115f * sw, 0.036f * sw, darker(rgb, 55), 255);
+    int size = (int)(0.47f * sw);
+    if (size > CANVAS) size = CANVAS;
+    const Doodle* d = doodle_at(drawing);
+    if (d) {
+        Sheet at = sheet_in(d, (int)cx - size / 2, (int)(top + 0.09f * sw), size);
+        draw_doodle(d, &at, (Area){ 0, 0, at.w, at.h }, rgb);
+    } else {
+        text_block("...", (int)cx - size / 2, (int)(top + 0.09f * sw), size, size, 60, 20, ink);
+    }
+    char words[sizeof(((PlayerView*)0)->choice[0])];
+    snprintf(words, sizeof(words), "%s", slogan);
+    for (char* c = words; *c; c++)
+        if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
+    text_block(words, (int)(cx - 0.27f * sw), (int)(top + 0.58f * sw), (int)(0.54f * sw), (int)(0.27f * sw), (int)(0.1f * sw), 8, ink);
 }
 
 // What the game has to say, line by line (PLAYER_LINE, _HEADER, _ANSWER), as big as fits.
@@ -2697,10 +3099,71 @@ static void draw_message(const char* s, int x, int y, int w, int h) {
     }
 }
 
+// Parts of a page that are drawn by themselves when nothing else has changed: the Menu button, and where something is
+// chosen what can be pressed, and the T-shirt. (Keys, lines to type in and what's drawn with have their own ways.)
+#define PARTS (1 + PLAYER_CHOICES)
+#define PART_SHIRT PLAYER_IDS
+#define PART_WHICH (PLAYER_IDS + 1) // (+1)
+
+static int part_id(const PlayerView* v, int i) { // (-1: that was all of them)
+    static const int SHIRT[PLAYER_CHOICES] = { PART_SHIRT, PART_WHICH, PART_WHICH + 1, PLAYER_TURN, PLAYER_TURN + 1, PLAYER_TURN + 2, PLAYER_TURN + 3, PLAYER_SUBMIT };
+    if (!i) return PLAYER_MENU;
+    if (v->page == PLAYER_SHIRT && i < PARTS) return SHIRT[i - 1];
+    return v->page == PLAYER_VOTE && i <= v->choices ? PLAYER_CHOICE + i - 1 : -1;
+}
+
+static int part_rect(const PlayerView* v, int id, int w, int h, int* r) {
+    if (id == PART_SHIRT) {
+        r[0] = 98; r[1] = TOP_H + 4; r[2] = 446; r[3] = h - TOP_H - 10;
+    } else if (id >= PART_WHICH) {
+        r[0] = TOOLS_X; r[1] = id == PART_WHICH ? 64 : 158; r[2] = 198; r[3] = 84;
+    } else {
+        return player_rect(v, id, w, h, r);
+    }
+    return 1;
+}
+
+static void draw_part(const PlayerView* v, int id, int w, int h, int pressed) {
+    int r[4], i;
+    if (!part_rect(v, id, w, h, r)) return;
+    if (id == PLAYER_MENU) {
+        player_button(v, id, w, h, darker(PURPLE, 80), v->page == PLAYER_NAME ? "Back" : "Menu", 26, pressed);
+    } else if (id == PLAYER_SUBMIT) {
+        player_button(v, id, w, h, v->sent || !v->drawings || !v->slogans ? 0x505050 : darker(GREEN, 75), "Submit", 38, pressed);
+    } else if (id == PART_SHIRT) {
+        draw_shirt(r[0], r[1], r[2], r[3], v->shirts ? v->shirt[0].drawing : -1, v->shirts ? v->shirt[0].rgb : 0x404048, v->choice[0]);
+    } else if ((i = id - PART_WHICH) >= 0) {
+        char which[48];
+        int at = i ? v->slogan_at : v->drawing_at, of = i ? v->slogans : v->drawings;
+        dark_box(r[0], r[1], r[2], r[3]);
+        text_row(i ? "Slogan" : "Drawing", r[0] + 8, r[1] + 6, r[2] - 16, 25, 1, YELLOW, NO_LINE);
+        snprintf(which, sizeof(which), "%d of %d", of ? at + 1 : 0, of);
+        text_row(which, r[0] + 8, r[1] + 40, r[2] - 16, 28, 1, WHITE, NO_LINE);
+    } else if ((i = id - PLAYER_TURN) >= 0) {
+        player_button(v, id, w, h, darker(i < 2 ? BLUE : PURPLE, 80), "", 10, pressed);
+        float to = i & 1 ? 1 : -1, cx = (float)(r[0] + r[2] / 2) + 3 * to, cy = (float)(r[1] + r[3] / 2);
+        const float arrow[6] = { cx + 18 * to, cy, cx - 14 * to, cy - 24, cx - 14 * to, cy + 24 };
+        polygon(arrow, 3, WHITE, 255);
+    } else {
+        i = id - PLAYER_CHOICE;
+        int lit = pressed == id || v->chosen == i, dim = v->sent && v->chosen != i;
+        uint32_t fill = v->chosen == i ? darker(GREEN, 65) : darker(i % 4 == 0 || i % 4 == 3 ? BLUE : PURPLE, dim ? 30 : 75);
+        rrect_a(r[0], r[1], r[2], r[3], 18, lit ? WHITE : 0x000000, lit ? 255 : 150);
+        if (v->shirts) {
+            rrect_a(r[0] + 5, r[1] + 5, r[2] - 10, r[3] - 10, 14, v->chosen == i ? fill : 0x2a2440, 255);
+            draw_shirt(r[0] + 8, r[1] + 8, r[2] - 16, r[3] - 16, v->shirt[i].drawing, v->shirt[i].rgb, v->choice[i]);
+            if (dim) rrect_a(r[0] + 5, r[1] + 5, r[2] - 10, r[3] - 10, 14, 0x000000, 130);
+            return;
+        }
+        rrect_a(r[0] + 5, r[1] + 5, r[2] - 10, r[3] - 10, 14, fill, 255);
+        text_block(v->choice[i], r[0] + 16, r[1] + 10, r[2] - 32, r[3] - 20, 44, 13, dim ? 0x9a9a9a : WHITE);
+    }
+}
+
 static void draw_page(const PlayerView* v, int w, int h, int pressed) {
     const char* top = "";
     char joined[64];
-    int top_x = 18, top_w = w - 124 - 40, me = 0;
+    int top_x = 18, top_w = w - 124 - 40, me = 0, r[4];
     if (typing(v)) {
         top = v->heading;
     } else if (v->page == PLAYER_LOBBY) {
@@ -2709,6 +3172,10 @@ static void draw_page(const PlayerView* v, int w, int h, int pressed) {
         top = v->sent ? "" : "Vote for your favorite";
     } else if (v->page == PLAYER_BUSY || v->page == PLAYER_GONE) {
         top = "Play on the GamePad";
+    } else if (v->page == PLAYER_DRAW) {
+        top = v->prompt[0] ? v->prompt : "Draw something for a T-shirt!";
+    } else if (v->page == PLAYER_SHIRT) {
+        top = v->sent ? "" : "Put a T-shirt together!";
     }
     if (!top[0] && v->name[0]) { // (who's playing)
         me = v->avatar[0] != 0;
@@ -2725,16 +3192,19 @@ static void draw_page(const PlayerView* v, int w, int h, int pressed) {
         c = v->bad ? ORANGE : WHITE;
     }
     if (v->page == PLAYER_WRITE && v->quip) top_w -= 190;
+    if (v->page == PLAYER_WRITE && v->idea) top_w -= 220;
+    if (player_rect(v, PLAYER_QUOTE, w, h, r)) top_w -= 200;
     if (me) {
         draw_character(v->avatar, 36, 27, 22, 100);
         top_x += 52;
         top_w -= 52;
     }
     text_row(top, top_x, 8, top_w, 29, 0, c, 0x000000);
-    player_button(v, PLAYER_MENU, w, h, darker(PURPLE, 80), v->page == PLAYER_NAME ? "Back" : "Menu", 26, pressed);
+    for (int i = 0, id; (id = part_id(v, i)) >= 0; i++) draw_part(v, id, w, h, pressed);
     player_button(v, PLAYER_QUIP, w, h, v->sent ? 0x505050 : darker(ORANGE, 80), "Safety quip", 25, pressed);
+    if (v->page == PLAYER_WRITE) player_button(v, PLAYER_IDEA, w, h, v->sent ? 0x505050 : darker(ORANGE, 80), "Give me an idea", 25, pressed);
+    player_button(v, PLAYER_QUOTE, w, h, darker(BLUE, 80), v->quoting ? "Back to lobby" : "Victory quote", 25, pressed);
 
-    int r[4];
     if (typing(v)) {
         player_rect(v, PLAYER_FIELD, w, h, r);
         dark_box(14, TOP_H + 4, w - 28, r[1] - 10 - TOP_H);
@@ -2754,8 +3224,13 @@ static void draw_page(const PlayerView* v, int w, int h, int pressed) {
             float cr = (float)(r[3] - 44) / 2;
             draw_character(v->avatar_name[i], (float)r[0] + (float)r[2] / 2, (float)r[1] + 11 + cr, cr, pct);
             char name[24];
-            snprintf(name, sizeof(name), "%s", v->avatar_name[i]);
-            if (name[0] >= 'a' && name[0] <= 'z') name[0] -= 32;
+            size_t n = 0;
+            for (const char* c = v->avatar_name[i]; *c && n + 2 < sizeof(name); c++) { // ("blueDemon": Blue demon)
+                if (n && *c >= 'A' && *c <= 'Z') name[n++] = ' ';
+                name[n] = !n && *c >= 'a' && *c <= 'z' ? (char)(*c - 32) : n && *c >= 'A' && *c <= 'Z' ? (char)(*c + 32) : *c;
+                n++;
+            }
+            name[n] = 0;
             text_row(name, r[0] + 8, r[1] + r[3] - 32, r[2] - 16, 19, 1, pct == 100 ? WHITE : 0x808080, NO_LINE);
         }
         int y = TOP_H + 8 + 268 + 8, note_h = v->buttons ? 60 : h - 14 - y;
@@ -2763,16 +3238,26 @@ static void draw_page(const PlayerView* v, int w, int h, int pressed) {
             dark_box(14, y, w - 28, note_h);
             text_block(v->note, 28, y + 2, w - 56, note_h - 4, 34, 15, WHITE);
         }
+    } else if (v->page == PLAYER_DRAW) {
+        g_sprite = 0; // (opaque)
+        rect(0, TOP_H, w, h - TOP_H, KB_BG, 255);
+        rect(CANVAS_X - 2, CANVAS_Y - 2, CANVAS + 4, CANVAS + 4, 0x5a5a70, 255);
+        rect(CANVAS_X, CANVAS_Y, CANVAS, CANVAS, KB_BG, 255);
+        text_row("Shirt color", TOOLS_X, CANVAS_Y - 4, 198, 23, 1, WHITE, NO_LINE);
+        for (int i = 0; i < TOOLS; i++) draw_tool(v, tool_id(i), w, h, pressed);
+        text_block(v->note, TOOLS_X, 272, 198, 96, 26, 14, v->bad ? ORANGE : WHITE);
+        UiRect all;
+        draw_canvas(v, w, h, 1, &all);
+        g_sprite = 1;
+    } else if (v->page == PLAYER_SHIRT) {
+        if (v->note[0]) {
+            dark_box(TOOLS_X, 258, 198, 104);
+            text_block(v->note, TOOLS_X + 8, 262, 182, 96, 27, 14, v->bad ? ORANGE : WHITE);
+        }
     } else if (v->page == PLAYER_VOTE) {
-        dark_box(14, TOP_H + 4, w - 28, 94);
-        text_block(v->prompt, 28, TOP_H + 8, w - 56, 86, 36, 14, WHITE);
-        for (int i = 0; i < v->choices; i++) {
-            if (!player_rect(v, PLAYER_CHOICE + i, w, h, r)) continue;
-            int lit = pressed == PLAYER_CHOICE + i || v->chosen == i, dim = v->sent && v->chosen != i;
-            uint32_t fill = v->chosen == i ? darker(GREEN, 65) : darker(i % 4 == 0 || i % 4 == 3 ? BLUE : PURPLE, dim ? 30 : 75);
-            rrect_a(r[0], r[1], r[2], r[3], 18, lit ? WHITE : 0x000000, lit ? 255 : 150);
-            rrect_a(r[0] + 5, r[1] + 5, r[2] - 10, r[3] - 10, 14, fill, 255);
-            text_block(v->choice[i], r[0] + 16, r[1] + 10, r[2] - 32, r[3] - 20, 44, 13, dim ? 0x9a9a9a : WHITE);
+        if (v->prompt[0]) {
+            dark_box(14, TOP_H + 4, w - 28, 94);
+            text_block(v->prompt, 28, TOP_H + 8, w - 56, 86, 36, 14, WHITE);
         }
         text_row(v->note, 14, h - 39, w - 28, 27, 1, v->bad ? ORANGE : WHITE, 0x000000);
     } else if (v->page == PLAYER_END) {
@@ -2794,17 +3279,37 @@ static void draw_page(const PlayerView* v, int w, int h, int pressed) {
     }
 }
 
+// One more place that changed. (Many at once: the last one grows to hold the rest.)
+static void add_change(UiRect* changed, int* n, UiRect r) {
+    if (*n < UI_CHANGED) {
+        changed[(*n)++] = r;
+        return;
+    }
+    UiRect* u = &changed[UI_CHANGED - 1];
+    int x1 = u->x + u->w, y1 = u->y + u->h;
+    if (r.x + r.w > x1) x1 = r.x + r.w;
+    if (r.y + r.h > y1) y1 = r.y + r.h;
+    if (r.x < u->x) u->x = r.x;
+    if (r.y < u->y) u->y = r.y;
+    u->w = x1 - u->x;
+    u->h = y1 - u->y;
+}
+
 int ui_draw_player(uint8_t* canvas, int w, int h, const PlayerView* v, int pressed, int fresh, UiRect* changed) {
-    static uint32_t page_was, field_was[PLAYER_FIELDS], key_was[PLAYER_KEYS];
-    uint32_t page = 2166136261u, field[PLAYER_FIELDS], keys[PLAYER_KEYS];
+    static uint32_t page_was, field_was[PLAYER_FIELDS], key_was[PLAYER_KEYS], tool_was[TOOLS], part_was[PARTS];
+    uint32_t page = 2166136261u, field[PLAYER_FIELDS], keys[PLAYER_KEYS], tool[TOOLS], part[PARTS] = { 0 };
 #define MIX(to, x) (to) = ((to) ^ (uint32_t)(x)) * 16777619u
 #define MIX_STR(to, x) do { for (const char* s_ = (x); *s_; s_++) MIX(to, (unsigned char)*s_); MIX(to, 256); } while (0)
     int off = v->sent * 2 + v->offline;
+    int in_part = (pressed >= PLAYER_KEY && pressed < PLAYER_QUIP) || // (keys, lines, tools and parts: below)
+                  (v->page == PLAYER_DRAW && pressed >= PLAYER_IDEA && pressed <= PLAYER_CANVAS);
+    for (int i = 0, id; (id = part_id(v, i)) >= 0; i++) in_part |= pressed == id;
     MIX(page, v->page);
     MIX(page, off);
     MIX(page, v->bad * 2 + v->quip);
+    MIX(page, v->idea * 8 + v->quoting * 4 + v->quote);
     MIX(page, g_theme);
-    MIX(page, pressed >= PLAYER_KEY && pressed < PLAYER_QUIP ? -1 : pressed); // (keys and lines: below)
+    MIX(page, in_part ? -1 : pressed);
     MIX_STR(page, v->name);
     MIX_STR(page, v->avatar);
     MIX_STR(page, v->note);
@@ -2813,10 +3318,14 @@ int ui_draw_player(uint8_t* canvas, int w, int h, const PlayerView* v, int press
         MIX(page, v->fields);
         MIX_STR(page, v->heading);
         MIX_STR(page, v->prompt);
+        MIX_STR(page, v->hint);
+    } else if (v->page == PLAYER_DRAW) {
+        MIX_STR(page, v->prompt);
     } else if (v->page == PLAYER_VOTE) {
         MIX(page, v->choices * 16 + v->chosen);
         MIX_STR(page, v->prompt);
-        for (int i = 0; i < v->choices; i++) MIX_STR(page, v->choice[i]);
+    } else if (v->page == PLAYER_SHIRT) {
+        MIX(page, (v->drawings > 1) * 2 + (v->slogans > 1)); // (is there anything to turn?)
     } else {
         MIX_STR(page, v->message);
         for (int i = 0; i < v->avatars; i++) {
@@ -2839,6 +3348,30 @@ int ui_draw_player(uint8_t* canvas, int w, int h, const PlayerView* v, int press
         if (k.c == PLAYER_K_SYMBOLS) MIX(keys[i], v->symbols);
         if (k.c == PLAYER_K_OK) MIX_STR(keys[i], player_ok_label(v));
     }
+    for (int i = 0, id; (id = part_id(v, i)) >= 0; i++) {
+        int k = id == PART_SHIRT ? 0 : id - PLAYER_CHOICE; // (whose words these are)
+        part[i] = 2166136261u;
+        MIX(part[i], pressed == id);
+        if (id == PLAYER_SUBMIT) MIX(part[i], v->drawings && v->slogans);
+        if (id == PART_WHICH) MIX(part[i], v->drawing_at * 65536 + v->drawings);
+        if (id == PART_WHICH + 1) MIX(part[i], v->slogan_at * 65536 + v->slogans);
+        if (k < 0 || k >= PLAYER_CHOICES) continue;
+        const Doodle* d = v->shirts ? doodle_at(v->shirt[k].drawing) : NULL;
+        MIX_STR(part[i], v->choice[k]);
+        MIX(part[i], v->shirts ? v->shirt[k].rgb + 1 : 0);
+        MIX(part[i], d ? d->serial : 0);
+        MIX(part[i], d ? d->lines + 1 : 0);
+    }
+    for (int i = 0; v->page == PLAYER_DRAW && i < TOOLS; i++) {
+        int id = tool_id(i), width = id >= PLAYER_WIDTH && id < PLAYER_WIDTH + PLAYER_WIDTHS;
+        const Doodle* d = doodle_at(v->canvas);
+        tool[i] = 2166136261u;
+        MIX(tool[i], pressed == id);
+        if (id >= PLAYER_UNDO) MIX(tool[i], d && d->lines);
+        else MIX(tool[i], id == PLAYER_PEN + v->pen || id == PLAYER_WIDTH + v->width || id == PLAYER_PAPER + v->paper);
+        if (width) MIX(tool[i], d ? d->w * 65536 + d->h : 0);
+        if (width) MIX(tool[i], v->pen * 256 + v->paper);
+    }
 #undef MIX_STR
 #undef MIX
     uint8_t* saved = C;
@@ -2851,7 +3384,21 @@ int ui_draw_player(uint8_t* canvas, int w, int h, const PlayerView* v, int press
         memset(canvas, 0, (size_t)w * h * 4);
         draw_page(v, w, h, pressed);
         n = -1;
-    } else if (typing(v)) {
+    }
+    g_sprite = 1;
+    for (int i = 0, id, r[4]; n >= 0 && (id = part_id(v, i)) >= 0; i++) {
+        if (part[i] == part_was[i] || !part_rect(v, id, w, h, r)) continue;
+        if (id < PLAYER_CHOICE || (id >= PLAYER_CHOICE + PLAYER_CHOICES && id < PLAYER_IDS)) r[2] += 3, r[3] += 4; // (a button's shadow)
+        for (int y = r[1]; y < r[1] + r[3]; y++) memset(canvas + ((size_t)y * w + r[0]) * 4, 0, (size_t)r[2] * 4);
+        draw_part(v, id, w, h, pressed);
+        for (int y = r[1]; y < r[1] + r[3]; y++) {
+            uint8_t* p = canvas + ((size_t)y * w + r[0]) * 4;
+            for (int x = 0; x < r[2]; x++, p += 4)
+                if (p[3] != 255) for (int k = 0; k < 3; k++) p[k] = (uint8_t)(p[k] * p[3] / 255);
+        }
+        add_change(changed, &n, (UiRect){ r[0], r[1], r[2], r[3] });
+    }
+    if (n >= 0 && typing(v)) {
         g_sprite = 0;
         for (int i = 0; i < PLAYER_FIELDS + PLAYER_KEYS; i++) {
             int is_key = i >= PLAYER_FIELDS, k = i - PLAYER_FIELDS, r[4];
@@ -2859,23 +3406,24 @@ int ui_draw_player(uint8_t* canvas, int w, int h, const PlayerView* v, int press
             if (!player_rect(v, is_key ? PLAYER_KEY + k : PLAYER_FIELD + i, w, h, r)) continue;
             if (is_key) draw_key(v, k, w, h, pressed);
             else draw_field(v, i, w, h);
-            if (n < UI_CHANGED) {
-                changed[n++] = (UiRect){ r[0], r[1], r[2], r[3] };
-            } else { // (many at once: the last place grows to hold the rest)
-                UiRect* u = &changed[UI_CHANGED - 1];
-                int x1 = u->x + u->w, y1 = u->y + u->h;
-                if (r[0] + r[2] > x1) x1 = r[0] + r[2];
-                if (r[1] + r[3] > y1) y1 = r[1] + r[3];
-                if (r[0] < u->x) u->x = r[0];
-                if (r[1] < u->y) u->y = r[1];
-                u->w = x1 - u->x;
-                u->h = y1 - u->y;
-            }
+            add_change(changed, &n, (UiRect){ r[0], r[1], r[2], r[3] });
+        }
+    } else if (n >= 0 && v->page == PLAYER_DRAW) {
+        g_sprite = 0;
+        UiRect at;
+        if (draw_canvas(v, w, h, 0, &at)) add_change(changed, &n, at);
+        for (int i = 0; i < TOOLS; i++) {
+            int r[4];
+            if (tool[i] == tool_was[i] || !player_rect(v, tool_id(i), w, h, r)) continue;
+            draw_tool(v, tool_id(i), w, h, pressed);
+            add_change(changed, &n, (UiRect){ r[0], r[1], r[2] + 3, r[3] + 4 });
         }
     }
     page_was = page;
+    memcpy(part_was, part, sizeof(part));
     memcpy(field_was, field, sizeof(field));
     memcpy(key_was, keys, sizeof(keys));
+    if (v->page == PLAYER_DRAW) memcpy(tool_was, tool, sizeof(tool));
     C = saved;
     CW = sw;
     CH = sh;

@@ -155,9 +155,12 @@ void ui_draw_gamepad(uint8_t* canvas, int w, int h, const UiPad* p);
 int ui_gamepad_hit(const UiPad* p, int w, int h, int x, int y); // the control at (x, y), or -1
 
 // The GamePad as a player (player.h): its pages, on the same kind of canvas. Typing only draws the keys and the line
-// that changed. Returns -1 if everything was drawn anew, else how many places changed (into `changed`, at most
-// UI_CHANGED; nothing see-through is in them). fresh: the canvas held something else.
+// that changed, drawing what the pen added, a press what's pressed. Returns -1 if everything was drawn anew, else how
+// many places changed (into `changed`, at most UI_CHANGED; what's see-through in them is premultiplied already). fresh:
+// the canvas held something else.
 #define UI_CHANGED 8
 typedef struct { int x, y, w, h; } UiRect;
 int ui_draw_player(uint8_t* canvas, int w, int h, const PlayerView* v, int pressed, int fresh, UiRect* changed);
 int ui_player_hit(const PlayerView* v, int w, int h, int x, int y); // the control at (x, y) (PLAYER_*), or -1
+// Where a point of the screen is on the page's drawing, in its units (also beside it). 0: there's none.
+int ui_player_pen(const PlayerView* v, int w, int h, float x, float y, float* ux, float* uy);

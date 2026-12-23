@@ -32,6 +32,7 @@ add_library(rw_common OBJECT
     ${HOST}/wasm-rt/wasm-rt-exceptions-impl.c
     ${HOST}/rw_core.c
     ${HOST}/perlin.c
+    doodle.c
     gamepad.c
     gfx_gx2.c
     kbd.cpp

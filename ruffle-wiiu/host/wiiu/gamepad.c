@@ -133,7 +133,9 @@ static uint32_t g_play_turn;     // player_turn() when that was last looked at
 static char g_play_name[40];     // the name joined with, kept in NAME_FILE
 static uint32_t g_press_page;    // page_now() and the button's label when the finger went down
 static char g_press_label[40];
-static struct { uint32_t frames, readings, taps, quick; float page_ms, key_ms; } g_play_stats;
+static struct { uint32_t frames, readings, taps, quick, lines; float page_ms, key_ms, pen_ms; } g_play_stats;
+// Drawing: the finger went down on the page's drawing (on), and its last reading, which waits for the next one.
+static struct { int on, n, slip; float x, y, step; } g_pen;
 static const char* g_toast;
 static OSTime g_toast_at;
 
@@ -884,7 +886,7 @@ static void press(int id) {
         tap_key(RW_KEY_ENTER); // (A: the game starts when everyone's in)
     } else if (id == UI_PAD_CONTROLLER) {
         if (player_view()->page == PLAYER_OFF) {
-            g_toast = !player_plays(g_game) ? "Only in Quiplash 3 so far!" : !g_room[0] ? "Wait for the room code first!" : NULL;
+            g_toast = !player_plays(g_game) ? "Only in Quiplash 3 and Tee K.O. so far!" : !g_room[0] ? "Wait for the room code first!" : NULL;
             g_toast_at = OSGetSystemTime();
             if (g_toast) return;
             if (!g_play_name[0]) read_name();
@@ -948,7 +950,7 @@ static void show_canvas(void) {
     g_overlay_shown = 1;
 }
 
-// The player's page: only what changed on it (the keys and the line being typed), or all of it.
+// The player's page: only what changed on it (the keys and the line being typed, what the pen added), or all of it.
 static void redraw_player(void) {
     UiRect changed[UI_CHANGED];
     OSTime t0 = OSGetSystemTime();
@@ -959,7 +961,7 @@ static void redraw_player(void) {
     for (int i = 0; i < n; i++)
         gfx_gx2_drc_overlay_part(g_canvas, PW, (uint32_t)changed[i].x, (uint32_t)changed[i].y, (uint32_t)changed[i].w, (uint32_t)changed[i].h);
     g_drawn_key = PLAYER_DRAWN;
-    float ms = ms_between(t0, OSGetSystemTime()), *most = n < 0 ? &g_play_stats.page_ms : &g_play_stats.key_ms;
+    float ms = ms_between(t0, OSGetSystemTime()), *most = n < 0 ? &g_play_stats.page_ms : g_pen.on ? &g_play_stats.pen_ms : &g_play_stats.key_ms;
     if (ms > *most) *most = ms;
 }
 
@@ -1003,6 +1005,16 @@ static void redraw(const UiPad* p) {
 // ---------------------------------------------------------------- the game's name
 
 static void pretty_name(const char* folder_name, char* out, size_t n) {
+    // (some games' folders have another name than the game)
+    static const char* const KNOWN[][2] = {
+        { "awshirt", "Tee K.O." }, { "blankyblank", "Blather 'Round" }, { "everyday", "The Devils and the Details" },
+        { "jackboxtalks", "Talking Points" }, { "triviadeath2", "Trivia Murder Party 2" }, { "worldchampions", "Champ'd Up" },
+    };
+    for (size_t i = 0; i < sizeof(KNOWN) / sizeof(KNOWN[0]); i++)
+        if (!strcmp(folder_name, KNOWN[i][0])) {
+            snprintf(out, n, "%s", KNOWN[i][1]);
+            return;
+        }
     // "quiplash3" -> "Quiplash 3"
     size_t o = 0;
     for (size_t i = 0; folder_name[i] && o + 2 < n; i++) {
@@ -1024,6 +1036,8 @@ static void play_over(void) {
                  (unsigned)g_play_stats.taps, (unsigned)g_play_stats.quick,
                  (double)g_play_stats.readings / (double)(g_play_stats.frames ? g_play_stats.frames : 1),
                  (double)g_play_stats.page_ms, (double)g_play_stats.key_ms);
+    if (g_play_stats.lines)
+        logf_pad(2, "GamePad: %u lines drawn, a frame's worth in up to %.0f ms", (unsigned)g_play_stats.lines, (double)g_play_stats.pen_ms);
     memset(&g_play_stats, 0, sizeof(g_play_stats));
     g_play = 0;
     g_play_turn = player_turn();
@@ -1142,6 +1156,7 @@ void gamepad_stop(void) {
     g_toast = NULL;
     g_touching = g_touch_ours = 0;
     g_pressed = g_press_start = -1;
+    memset(&g_pen, 0, sizeof(g_pen));
 }
 
 int gamepad_jackbox(void) {
@@ -1324,6 +1339,40 @@ int gamepad_every_touch(void) {
     return g_on && g_play;
 }
 
+static void pen_to(float x, float y) {
+    float ux, uy;
+    if (ui_player_pen(player_view(), PW, PH, x, y, &ux, &uy)) player_pen(1, ux, uy);
+}
+
+// A reading of the finger that draws. It's a reading behind: the last one before a finger or the stylus is lifted can be
+// off to a side, so it only counts if it goes on like the ones before.
+static void pen(const VPADStatus* s, int down) {
+    float x = 0, y = 0, step = 0;
+    if (down) {
+        VPADTouchData tp;
+        if (!s->tpNormal.touched) return;
+        VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_1920X1080, &tp, &s->tpNormal); // (as fine as it goes)
+        if (tp.validity != VPAD_VALID) return;
+        x = (float)tp.x * PW / 1920.0f;
+        y = (float)tp.y * PH / 1080.0f;
+        if (g_pen.n && x == g_pen.x && y == g_pen.y) return; // (it hasn't moved, or it's the same reading again)
+        if (g_pen.n) {
+            step = sqrtf((x - g_pen.x) * (x - g_pen.x) + (y - g_pen.y) * (y - g_pen.y));
+            pen_to(g_pen.x, g_pen.y);
+        }
+        g_pen.x = x;
+        g_pen.y = y;
+        g_pen.slip = g_pen.n > 1 && step > 2 * g_pen.step + 6;
+        g_pen.step = step;
+        g_pen.n++;
+        return;
+    }
+    if (g_pen.n && !g_pen.slip) pen_to(g_pen.x, g_pen.y);
+    if (g_pen.n) g_play_stats.lines++;
+    player_pen(0, 0, 0);
+    memset(&g_pen, 0, sizeof(g_pen));
+}
+
 // One reading of the touch screen (down: there's a finger on it). Returns 1 when the touch is the GamePad screen's.
 static int touch(const VPADStatus* s, int down) {
     if (!down) {
@@ -1331,6 +1380,10 @@ static int touch(const VPADStatus* s, int down) {
         int id = g_pressed, ours = g_touch_ours;
         g_touching = g_touch_ours = 0;
         g_pressed = g_press_start = -1;
+        if (g_pen.on) {
+            pen(s, 0);
+            return ours;
+        }
         if (ours && id >= 0 && !g_repeating) {
             if (g_play) {
                 g_play_stats.taps++;
@@ -1342,6 +1395,10 @@ static int touch(const VPADStatus* s, int down) {
             press(id);
         }
         return ours;
+    }
+    if (g_pen.on) {
+        pen(s, 1);
+        return 1;
     }
     VPADTouchData tp;
     VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_854X480, &tp, &s->tpNormal);
@@ -1366,6 +1423,12 @@ static int touch(const VPADStatus* s, int down) {
         snprintf(g_press_label, sizeof(g_press_label), "%s", label_of(hit));
         g_repeating = 0;
         g_tapped = -1;
+        if (g_press_start == PLAYER_CANVAS) {
+            g_pressed = PLAYER_CANVAS;
+            g_pen.on = 1;
+            pen(s, 1);
+            return 1;
+        }
     }
     if (!g_touch_ours) return 0;
     if (g_press_start < 0) return 1; // (it began beside everything, or the page has changed since)
@@ -1395,8 +1458,10 @@ int gamepad_frame(const VPADStatus* vs, int n, float logic_ms) {
     actions_frame();
 
     // The page changed under the finger: it doesn't press what's there now.
-    if (g_touching && (g_press_page != page_now() || strcmp(g_press_label, label_of(g_press_start))))
+    if (g_touching && (g_press_page != page_now() || strcmp(g_press_label, label_of(g_press_start)))) {
         g_press_start = g_pressed = -1;
+        memset(&g_pen, 0, sizeof(g_pen));
+    }
     int took = g_touch_ours;
     if (vs && n > 0) {
         int was = g_touching;

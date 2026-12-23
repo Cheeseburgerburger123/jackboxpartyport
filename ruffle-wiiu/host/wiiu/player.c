@@ -10,9 +10,15 @@
 //    objects to answer in ("textKey" for the words as they're typed, "responseKey" for {"action":"submit"} and such);
 //  - Party Pack 7's, older: the room's object with the player's own over it ("state": Lobby, EnterSingleText,
 //    EnterTextList, MakeSingleChoice), answered with messages to the game (client/send) or, for words, in "textKey".
+//
+// Tee K.O. is like the first ("kind": lobby, drawing, writing, assembling, voting, waiting, postGame), with drawings
+// (doodle.h). Each is an object of its own on the server, which the player's object only names ({"$ref":"<key>"}); lines
+// are added to it with doodle/stroke, taken away with doodle/undo, and locking it hands it in.
 #include "player.h"
+#include "doodle.h"
 #include "../rw_core.h"
 #include <ctype.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +35,7 @@
 #define RETRY_FOR_MS 90000 // a lost connection is tried again for this long
 #define QUIET_MS 20000     // nothing heard for this long: asks the server for a sign of life (45 s quiet = closed)
 #define DRAFT_MS 400       // words being typed are passed on this often, so what's there counts when time runs out
+#define LOOK_MS 1500       // a drawing the game speaks of and hasn't sent is asked for after this long
 
 static void logf_pl(int level, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 static void logf_pl(int level, const char* fmt, ...) {
@@ -71,20 +78,37 @@ static PlayerView V;
 static uint32_t g_turn;
 static char g_room_now[16];  // the game's room (gamepad.c sees it change)
 static int g_old;            // the older form
-static char g_mine[24576], g_room_obj[24576]; // what the game shows this player, and everyone (JSON)
-static uint32_t g_prompt_id, g_vote_id;       // which prompt and vote are on the page
+static char g_mine[65536], g_room_obj[24576]; // what the game shows this player, and everyone (JSON)
+static uint32_t g_prompt_id, g_vote_id, g_shirt_id; // which prompt, vote and T-shirt are on the page
 static char g_text_key[40], g_response_key[40];
 static char g_choice_action[PLAYER_CHOICES][24], g_choice_key[PLAYER_CHOICES][40]; // (JSON values)
 static int g_vote_many;      // the older form's "multiple" vote
 static int g_draft;          // words typed since they were last passed on
 static uint64_t g_draft_at;
 static uint32_t g_hand_in;   // the words were sent to be handed in: the submit follows once the server took them
+static int g_slogans;        // the words are slogans: after each one comes another
+static int g_next_slogan;    // the line was cleared for the next one (before the game asked for it)
+static char g_quote[PLAYER_TEXT]; // the victory quote given last
+
+// Drawing.
+const uint32_t player_pens[PLAYER_PENS] = { 0x000000, 0xf32938, 0xffa500, 0xf8e655, 0x44d582, 0x0046ae, 0xbc4df8, 0x634a2c, 0xffffff };
+const uint32_t player_papers[PLAYER_PAPERS] = { 0x2f5f9d, 0xd02c41, 0x2a3a2a, 0x0d162d, 0x51346c, 0x43342e, 0x080808, 0x505253 };
+const float player_widths[PLAYER_WIDTHS] = { 5, 12, 18 };
+#define PEN_POINTS 1000      // (a longer line goes on as another)
+#define PEN_STEP 0.5f        // the least the pen moves, in units
+#define PEN_OFF 0.4f         // points that change a line by less than this are left out
+static uint32_t g_pen[PEN_POINTS]; // the line being drawn
+static float g_pen_x, g_pen_y;     // where the pen is
+static char g_canvas[DOODLE_KEY];  // the drawing on the page
+static uint32_t g_line_seq;        // the last line or undo sent
+static int g_lines_sent;
+static struct { char key[DOODLE_KEY]; uint64_t at; int tries; } g_look; // a drawing to ask the server for, and when (0: none)
 
 enum { ACT_NONE, ACT_START, ACT_CANCEL, ACT_SAME, ACT_NEW, ACT_JOIN, ACT_CLOSE };
 static int g_act[3];
 
-enum { SENT_OTHER, SENT_TEXT, SENT_SUBMIT, SENT_VOTE };
-static struct { uint32_t seq; int what; } g_asked[8]; // what was sent and not answered yet
+enum { SENT_OTHER, SENT_TEXT, SENT_SUBMIT, SENT_VOTE, SENT_LINE, SENT_LOCK, SENT_LOOK };
+static struct { uint32_t seq; int what; } g_asked[32]; // what was sent and not answered yet
 static int g_asked_n;
 
 // ---------------------------------------------------------------- JSON, read where it lies
@@ -174,8 +198,34 @@ static int js_true(const char* v) {
     return v && !strncmp(v, "true", 4);
 }
 
+static int whole(const char* s) {
+    long n = strtol(s, NULL, 10);
+    return n > 2000000000 ? 2000000000 : n < -2000000000 ? -2000000000 : (int)n;
+}
+
 static int js_int(const char* v, int none) {
-    return v && (*v == '-' || isdigit((unsigned char)*v)) ? atoi(v) : none;
+    return v && (*v == '-' || isdigit((unsigned char)*v)) ? whole(v) : none;
+}
+
+// A number (strtof reads them too, but takes long over the thousands in a drawing).
+static float js_float(const char* v) {
+    if (!v) return 0;
+    int minus = *v == '-';
+    float n = 0, part = 1;
+    for (v += minus; isdigit((unsigned char)*v); v++) n = n * 10 + (float)(*v - '0');
+    if (*v == '.')
+        for (v++; isdigit((unsigned char)*v); v++) n += (part *= 0.1f) * (float)(*v - '0');
+    if (*v == 'e' || *v == 'E') n *= powf(10, (float)whole(v + 1));
+    return minus ? -n : n;
+}
+
+// The i-th value of a list (NULL: there are fewer); how many there are goes to *n.
+static const char* js_item(const char* list, int i, int* n) {
+    JsList l = js_list(list);
+    const char *v, *found = NULL;
+    for (*n = 0; (v = js_next(&l, NULL)); ++*n)
+        if (*n == i) found = v;
+    return found;
 }
 
 static int hex4(const char* p) {
@@ -393,6 +443,22 @@ static void game_text(const char* v, char* out, size_t cap, int kinds) {
     plain(raw, out, cap, html, kinds);
 }
 
+// "#rrggbb" (or "#rgb"); "transparent" is an eraser.
+static uint32_t js_color(const char* v, int* eraser) {
+    char s[24];
+    js_str(v, s, sizeof(s));
+    if (eraser) *eraser = !strcmp(s, "transparent");
+    size_t n = strspn(s + (s[0] == '#'), "0123456789abcdefABCDEF");
+    if (s[0] != '#' || n < 3) return 0;
+    uint32_t c = (uint32_t)strtoul(s + 1, NULL, 16);
+    if (n < 6) {
+        if (n == 4) c >>= 4;
+        else if (n == 5) return 0;
+        return (c >> 8 & 15) * 0x110000 + (c >> 4 & 15) * 0x1100 + (c & 15) * 0x11;
+    }
+    return n == 8 ? c >> 8 : c & 0xffffff;
+}
+
 static int letters(const char* s) {
     int n = 0;
     for (; *s; s++) n += ((unsigned char)*s & 0xc0) != 0x80;
@@ -404,13 +470,25 @@ static uint32_t mix(uint32_t h, const char* s) {
     return (h ^ 255u) * 16777619u;
 }
 
+// (the same for a value as it's written)
+static uint32_t mix_value(uint32_t h, const char* v) {
+    const char* e = v ? js_end(v) : NULL;
+    for (; e && v < e; v++) h = (h ^ (unsigned char)*v) * 16777619u;
+    return (h ^ 255u) * 16777619u;
+}
+
 // ---------------------------------------------------------------- sending
 
-typedef struct { char s[2600]; size_t n; } Out;
+typedef struct { char* s; size_t cap, n; int cut; } Out; // (cut: it didn't all fit)
+#define OUT(o, size) static char o##_s[size]; o##_s[0] = 0; Out o = { o##_s, sizeof(o##_s), 0, 0 }
+#define OUT_MOST 28672 // (a line of PEN_POINTS points)
 
 static void put(Out* o, const char* s) {
     size_t n = strlen(s);
-    if (o->n + n >= sizeof(o->s)) return;
+    if (o->n + n >= o->cap) {
+        o->cut = 1;
+        return;
+    }
     memcpy(o->s + o->n, s, n + 1);
     o->n += n;
 }
@@ -446,7 +524,7 @@ static void put_url(Out* o, const char* s) {
 
 // A WebSocket frame (a client's are scrambled with a mask of their own).
 static int send_frame(int op, const char* data, size_t n) {
-    static uint8_t f[sizeof(((Out*)0)->s) + 16];
+    static uint8_t f[OUT_MOST + 128];
     if (n + 16 > sizeof(f)) return 0;
     size_t h = 2;
     f[0] = (uint8_t)(0x80 | op);
@@ -467,18 +545,17 @@ static int send_frame(int op, const char* data, size_t n) {
 // Sends a request; its number (0 if it couldn't be sent). `what`: how its answer is taken (SENT_*).
 static uint32_t say(const char* opcode, const Out* params, int what) {
     if (P.step != STEP_IN) return 0;
-    static Out o;
-    o.n = 0;
+    OUT(o, OUT_MOST + 100);
     uint32_t seq = P.seq + 1;
     putf(&o, "{\"seq\":%u,\"opcode\":\"%s\",\"params\":", (unsigned)seq, opcode);
     put(&o, params->s);
     put(&o, "}");
-    if (!send_frame(1, o.s, o.n)) {
+    if (o.cut || params->cut || !send_frame(1, o.s, o.n)) {
         logf_pl(1, "player: couldn't send %s", opcode);
         return 0;
     }
     P.seq = seq;
-    logf_pl(2, "player: out %.250s", o.s);
+    if (what != SENT_LINE || g_lines_sent < 5) logf_pl(2, "player: out %.250s", o.s); // (a drawing has many)
     if (g_asked_n == (int)(sizeof(g_asked) / sizeof(g_asked[0]))) memmove(g_asked, g_asked + 1, sizeof(g_asked[0]) * (size_t)--g_asked_n);
     g_asked[g_asked_n].seq = seq;
     g_asked[g_asked_n++].what = what;
@@ -487,8 +564,7 @@ static uint32_t say(const char* opcode, const Out* params, int what) {
 
 // Changes one of the objects the game set out for this player.
 static uint32_t say_object(const char* key, const char* val, int what) {
-    static Out o;
-    o.n = 0;
+    OUT(o, 2600);
     put(&o, "{\"key\":");
     put_json(&o, key);
     put(&o, ",\"val\":");
@@ -499,8 +575,7 @@ static uint32_t say_object(const char* key, const char* val, int what) {
 
 // A message to the game itself (the older form).
 static uint32_t say_game(const char* body, int what) {
-    static Out o;
-    o.n = 0;
+    OUT(o, 2600);
     putf(&o, "{\"from\":%d,\"to\":1,\"body\":", P.id);
     put(&o, body);
     put(&o, "}");
@@ -527,8 +602,7 @@ static void answer(char* out, size_t cap) {
 }
 
 static uint32_t say_words(const char* words) {
-    static Out o;
-    o.n = 0;
+    OUT(o, 2600);
     if (g_text_key[0]) {
         put(&o, "{\"key\":");
         put_json(&o, g_text_key);
@@ -556,6 +630,129 @@ static uint32_t say_words(const char* words) {
     char body[1200];
     snprintf(body, sizeof(body), "%s", o.s);
     return say_game(body, SENT_TEXT);
+}
+
+// {"key":<key>}, for what is about a whole object.
+static uint32_t say_key(const char* opcode, const char* key, int what) {
+    OUT(o, 1000);
+    put(&o, "{\"key\":");
+    put_json(&o, key);
+    put(&o, "}");
+    return key[0] ? say(opcode, &o, what) : 0;
+}
+
+// A drawing's number, kept in steps, as a phone writes it: 12.5
+static void put_steps(Out* o, uint32_t v, float steps) {
+    unsigned c = steps == 100.0f ? v : (unsigned)((float)v * 100.0f / steps + 0.5f);
+    char b[16];
+    snprintf(b, sizeof(b), c % 10 ? "%u.%02u" : c % 100 ? "%u.%u" : "%u", c / 100, c % 10 ? c % 100 : c / 10 % 10);
+    put(o, b);
+}
+
+static uint32_t say_line(const Doodle* d, uint32_t rgb, float weight, const uint32_t* p, int n) {
+    OUT(o, OUT_MOST);
+    put(&o, "{\"key\":");
+    put_json(&o, d->key);
+    putf(&o, ",\"color\":\"#%06x\",\"weight\":%g,\"layer\":0,\"points\":[", (unsigned)rgb, (double)weight);
+    for (int i = 0; i < n; i++) {
+        put(&o, i ? ",{\"x\":" : "{\"x\":");
+        put_steps(&o, p[i] >> 16, d->steps);
+        put(&o, ",\"y\":");
+        put_steps(&o, p[i] & 0xffff, d->steps);
+        put(&o, "}");
+    }
+    put(&o, "]}");
+    uint32_t seq = say("doodle/stroke", &o, SENT_LINE);
+    if (seq) g_line_seq = seq;
+    return seq;
+}
+
+// ---------------------------------------------------------------- drawings, from what the server sends
+
+// {"color":"#ffffff","weight":5,"layer":0,"points":[{"x":1,"y":2},...]}
+static void read_line(int d, const char* line) {
+    int eraser;
+    uint32_t rgb = js_color(js_get(line, "color"), &eraser);
+    JsList points = js_list(js_get(line, "points"));
+    doodle_line(d, rgb, eraser, js_int(js_get(line, "layer"), 0), js_float(js_get(line, "weight")));
+    for (const char* p; (p = js_next(&points, NULL));) {
+        JsList xy = js_list(p);
+        const char *key = NULL, *v;
+        float at[2] = { 0, 0 };
+        for (int i = 0; (v = js_next(&xy, &key)); i++) { // (or just the two numbers)
+            int k = key ? key[1] - 'x' : i;
+            if (k == 0 || k == 1) at[k] = js_float(v);
+        }
+        doodle_point(d, at[0], at[1]);
+    }
+    doodle_end(d);
+}
+
+// {"size":{"width":300,"height":300},"lines":[...]}. Returns its number (doodle.h), or -1.
+static int read_doodle(const char* key, const char* val) {
+    const char* size = js_get(val, "size");
+    int d = doodle_make(key, js_int(js_get(size, "width"), 400), js_int(js_get(size, "height"), 400));
+    JsList l = js_list(js_get(val, "lines"));
+    if (d >= 0) doodle_at(d)->most = js_int(js_get(val, "maxPoints"), 0);
+    for (const char* line; d >= 0 && (line = js_next(&l, NULL));) read_line(d, line);
+    if (d >= 0) logf_pl(2, "player: drawing %s: %d lines, %u numbers", key, doodle_at(d)->lines, (unsigned)doodle_at(d)->len);
+    else logf_pl(1, "player: no room for the drawing %s", key);
+    return d;
+}
+
+// Asks the server for a drawing, a moment from now (one after another, if there are more).
+static void look_again(const char* key, uint32_t in_ms) {
+    if (g_look.at) return;
+    if (strcmp(key, g_look.key)) {
+        snprintf(g_look.key, sizeof(g_look.key), "%s", key);
+        g_look.tries = 0;
+    }
+    if (g_look.tries++ < 5) g_look.at = now_ms() + in_ms;
+}
+
+// The drawing a value stands for: {"$ref":"<its key>"}, or -1 while it isn't here (it's asked for if it doesn't come).
+static int drawing_of(const char* v) {
+    char key[DOODLE_KEY];
+    const char* name = js_get(v, "$ref");
+    if (!name) name = js_get(v, "ref");
+    if (!name) name = js_get(v, "key");
+    js_str(name ? name : v, key, sizeof(key));
+    int d = doodle_find(key);
+    if (d < 0 && key[0]) look_again(key, LOOK_MS);
+    return d;
+}
+
+// Copies what the game shows. A drawing written out in it is put away on its own, and only its name stays, as if the
+// game had just named it.
+static void copy_state(const char* v, char* out, size_t cap) {
+    const char* end = js_end(v);
+    size_t n = 0;
+    int unnamed = 0;
+    out[0] = 0;
+    while (v && end && v < end) {
+        const char* e = *v == '"' ? js_string_end(v) : v + 1;
+        const char* val = e && !strncmp(v, "\"doodle\"", 8) ? js_ws(e) : NULL;
+        char b[DOODLE_KEY + 40], key[DOODLE_KEY];
+        const char* from = v;
+        size_t k = e ? (size_t)(e - v) : cap;
+        v = e;
+        if (val && *val == ':' && !js_null(js_get(js_ws(val + 1), "lines"))) {
+            val = js_ws(val + 1);
+            js_str(js_get(val, "key"), key, sizeof(key));
+            if (!key[0] || strchr(key, '"') || strchr(key, '\\')) snprintf(key, sizeof(key), "=%d", unnamed++);
+            read_doodle(key, val);
+            k = (size_t)snprintf(b, sizeof(b), "\"doodle\":{\"$ref\":\"%s\"}", key);
+            from = b;
+            v = js_end(val);
+        }
+        if (n + k >= cap) {
+            logf_pl(1, "player: an object of %u bytes is too big to keep", (unsigned)(end - from));
+            out[0] = 0;
+            return;
+        }
+        memcpy(out + n, from, k);
+        out[n += k] = 0;
+    }
 }
 
 // ---------------------------------------------------------------- the pages, from what the game shows
@@ -592,6 +789,13 @@ static void clear_answer(void) {
     note("", 0);
 }
 
+static void open_quote(int on) {
+    clear_answer();
+    V.quoting = on;
+    if (on) snprintf(V.text[0], sizeof(V.text[0]), "%s", g_quote);
+    V.shift = !V.text[0][0];
+}
+
 static void wait_page(const char* message) {
     V.page = PLAYER_WAIT;
     V.buttons = 0;
@@ -616,6 +820,7 @@ static void read_characters(const char* list) {
 static void read_lobby(int over) {
     char status[24], vip[40], line[160];
     int first, ready, counting;
+    V.quote = 0;
     if (g_old) {
         first = js_true(look("playerIsVIP"));
         ready = js_true(look("gameCanStart"));
@@ -627,6 +832,19 @@ static void read_lobby(int over) {
     } else {
         look_str("status", status, sizeof(status));
         look_str("vipName", vip, sizeof(vip));
+        look_str("responseKey", g_response_key, sizeof(g_response_key));
+        look_str("textKey", g_text_key, sizeof(g_text_key));
+        V.quote = !g_text_key[0] || over ? 0 : g_quote[0] ? 2 : 1;
+        if (V.quoting && V.quote && !V.offline) { // (its page stays while others join)
+            V.page = PLAYER_WRITE;
+            V.fields = 1;
+            V.max_len = 70;
+            V.quip = V.idea = g_slogans = 0;
+            snprintf(V.heading, sizeof(V.heading), "Victory quote");
+            snprintf(V.hint, sizeof(V.hint), "Type your quote");
+            snprintf(V.prompt, sizeof(V.prompt), "What will you say when you win?");
+            return;
+        }
         first = js_true(look("hasControls"));
         counting = !strcmp(status, "countdown");
         ready = over ? !counting : !strcmp(status, "canStart") ||
@@ -635,6 +853,7 @@ static void read_lobby(int over) {
     }
     if (over && V.page != PLAYER_END) g_turn++;
     V.page = over ? PLAYER_END : PLAYER_LOBBY;
+    V.quoting = 0;
     snprintf(line, sizeof(line), "%s", counting ? "The game is starting!" : "");
     if (counting) {
         if (first) add_button("Cancel", ACT_CANCEL);
@@ -661,9 +880,10 @@ static void read_lobby(int over) {
 
 static void read_writing(int fields) {
     char prompt[sizeof(V.prompt)], number[16], entry[40], error[sizeof(V.note)];
-    game_text(look("prompt"), prompt, sizeof(prompt), 0);
+    int slogans = !g_old && !look("prompt"), next = 0; // (Tee K.O.: one after another, and an idea if the player asks for it)
+    game_text(look(slogans ? "suggestion" : "prompt"), prompt, sizeof(prompt), 0);
     look_str("promptNumber", number, sizeof(number));
-    look_str("entryId", entry, sizeof(entry));
+    look_str(slogans ? "writingId" : "entryId", entry, sizeof(entry));
     if (g_old && !js_null(look(fields > 1 ? "entries" : "entry"))) { // (handed in)
         char done[600];
         game_text(look("doneText"), done, sizeof(done), 1);
@@ -671,27 +891,37 @@ static void read_writing(int fields) {
         wait_page(done);
         return;
     }
-    uint32_t id = mix(mix(mix(2166136261u, prompt), number), entry);
-    if (id != g_prompt_id) {
+    uint32_t id = mix(mix(mix(2166136261u, slogans ? "slogan" : prompt), number), entry);
+    if (id != g_prompt_id || V.quoting) {
+        next = slogans && V.page == PLAYER_WRITE && !V.quoting; // (the player is at it already)
+        if (!next) g_turn++;
+        if (!next || !g_next_slogan) clear_answer();
+        else if (V.text[0][0]) g_draft = 1; // (typed before the game was ready for it: passed on now)
         g_prompt_id = id;
-        clear_answer();
-        g_turn++;
+        g_next_slogan = 0;
     } else if (V.page != PLAYER_WRITE) { // (asked again)
         V.sent = 0;
         g_turn++;
     }
     V.page = PLAYER_WRITE;
-    snprintf(V.prompt, sizeof(V.prompt), "%s", prompt);
+    V.quoting = 0;
+    g_slogans = slogans;
+    V.idea = slogans && !prompt[0];
+    if (!slogans) snprintf(V.prompt, sizeof(V.prompt), "%s", prompt);
+    else if (prompt[0]) snprintf(V.prompt, sizeof(V.prompt), "Here's an idea: %.600s", prompt);
+    else snprintf(V.prompt, sizeof(V.prompt), "Write a slogan for a T-shirt!");
     V.fields = fields < 1 ? 1 : fields > PLAYER_FIELDS ? PLAYER_FIELDS : fields;
     if (V.field >= V.fields) V.field = 0;
     V.max_len = js_int(look("maxLength"), 45);
     look_str("textKey", g_text_key, sizeof(g_text_key));
     look_str("responseKey", g_response_key, sizeof(g_response_key));
     int total = js_int(look("promptTotal"), 0);
-    if (fields > 1) snprintf(V.heading, sizeof(V.heading), "Final prompt");
+    snprintf(V.hint, sizeof(V.hint), slogans ? "Type a slogan" : "Type your answer");
+    if (slogans) snprintf(V.heading, sizeof(V.heading), "Slogans");
+    else if (fields > 1) snprintf(V.heading, sizeof(V.heading), "Final prompt");
     else if (total > 0 && number[0]) snprintf(V.heading, sizeof(V.heading), "Prompt %s of %d", number, total);
     else look_str("instruction", V.heading, sizeof(V.heading));
-    V.quip = !g_old && fields <= 1;
+    V.quip = !g_old && !slogans && fields <= 1;
     JsList l = js_list(g_old ? look("actions") : NULL); // (the older form lists its buttons)
     for (const char* a; (a = js_next(&l, NULL));) {
         char act[24];
@@ -726,7 +956,7 @@ static void read_vote(void) {
     }
     uint32_t id = mix(2166136261u, prompt);
     static char choice[PLAYER_CHOICES][sizeof(V.choice[0])];
-    int n = 0;
+    int n = 0, shirts = 0;
     JsList l = js_list(look("choices"));
     for (const char* c; n < PLAYER_CHOICES && (c = js_next(&l, NULL));) {
         // (the answer: {"text"} or {"html"}; which it is: its number, or its key)
@@ -738,6 +968,13 @@ static void read_vote(void) {
         js_str(js_get(c, "action"), g_choice_action[n], sizeof(g_choice_action[0]));
         if (js_true(js_get(c, "disabled"))) continue;
         id = mix(id, choice[n]);
+        const char* doodle = js_get(c, "doodle");
+        if (doodle) { // (a T-shirt, the words its slogan)
+            shirts = 1;
+            V.shirt[n].drawing = drawing_of(doodle);
+            V.shirt[n].rgb = js_color(js_get(c, "background"), NULL);
+            id = mix_value(id, doodle);
+        }
         n++;
     }
     if (id != g_vote_id || V.page != PLAYER_VOTE) {
@@ -748,12 +985,147 @@ static void read_vote(void) {
     }
     V.page = PLAYER_VOTE;
     V.choices = n;
+    V.shirts = shirts;
     memcpy(V.choice, choice, sizeof(V.choice));
     snprintf(V.prompt, sizeof(V.prompt), "%s", prompt);
     look_str("responseKey", g_response_key, sizeof(g_response_key));
     look_str("type", type, sizeof(type));
     g_vote_many = !strcmp(type, "multiple");
     if (V.chosen < 0) note("Tap your favorite.", 0);
+}
+
+// ---- drawing
+
+static int say_paper(void) {
+    char b[80];
+    snprintf(b, sizeof(b), "{\"action\":\"background\",\"color\":\"#%06x\"}", (unsigned)player_papers[V.paper]);
+    return say_object(g_response_key, b, SENT_OTHER) != 0;
+}
+
+static void read_drawing(void) {
+    int d = drawing_of(look("doodle"));
+    Doodle* on = doodle_at(d);
+    if (!on) { // (what it's drawn on comes in a message of its own)
+        wait_page("\1Get your pen ready...");
+        return;
+    }
+    int fresh = V.page != PLAYER_DRAW || strcmp(g_canvas, on->key);
+    if (fresh) {
+        if (strcmp(g_canvas, on->key) || !on->locked) g_turn++;
+        snprintf(g_canvas, sizeof(g_canvas), "%s", on->key);
+        note("", 0);
+        V.line_n = 0;
+        V.sent = 0;
+    }
+    V.page = PLAYER_DRAW;
+    V.canvas = d;
+    if (on->locked) V.sent = 1;
+    if (V.sent) V.line_n = 0;
+    look_str("responseKey", g_response_key, sizeof(g_response_key));
+    char idea[sizeof(V.prompt) - 8];
+    game_text(look("suggestion"), idea, sizeof(idea), 0);
+    snprintf(V.prompt, sizeof(V.prompt), idea[0] ? "Idea: %s" : "%s", idea);
+    V.idea = !idea[0];
+    if (fresh && !V.sent) say_paper(); // (the game takes the last colour it was told)
+}
+
+// The pen was lifted: the line is on the drawing here at once, and goes to the server.
+static void end_line(void) {
+    Doodle* d = doodle_at(V.canvas);
+    int n = V.line_n;
+    V.line_n = 0;
+    if (!d || !n) return;
+    n = doodle_thin(g_pen, n, PEN_OFF * d->steps);
+    if (d->most > 0 && doodle_points(d) + n > d->most) { // (the server wouldn't take it)
+        note("The drawing is full. Undo a line to add another.", 1);
+        return;
+    }
+    uint32_t rgb = player_pens[V.pen];
+    float weight = player_widths[V.width];
+    if (!say_line(d, rgb, weight, g_pen, n)) {
+        note("That line couldn't be sent. Try again.", 1);
+        return;
+    }
+    if (++g_lines_sent == 5) logf_pl(2, "player: (more lines like these aren't logged)");
+    doodle_line(V.canvas, rgb, 0, 0, weight);
+    for (int i = 0; i < n; i++) doodle_point(V.canvas, (float)(g_pen[i] >> 16) / d->steps, (float)(g_pen[i] & 0xffff) / d->steps);
+    doodle_end(V.canvas);
+}
+
+void player_pen(int down, float x, float y) {
+    const Doodle* d = V.page == PLAYER_DRAW && !V.sent && !V.offline ? doodle_at(V.canvas) : NULL;
+    if (!d) {
+        V.line_n = 0;
+        return;
+    }
+    if (!down) {
+        end_line();
+        return;
+    }
+    float half = player_widths[V.width] / 2;
+    if (!V.line_n) {
+        V.line = g_pen;
+        V.line_id++;
+        g_pen_x = x;
+        g_pen_y = y;
+        if (V.bad) note("", 0);
+    } else {
+        // The finger pulls the pen along on a short string, as it does on jackbox.tv: a trembling line comes out straight.
+        float dx = x - g_pen_x, dy = y - g_pen_y, far = sqrtf(dx * dx + dy * dy);
+        if (far < half + PEN_STEP) return;
+        g_pen_x += dx * (far - half) / far;
+        g_pen_y += dy * (far - half) / far;
+    }
+    // (all of the line stays on the drawing)
+    g_pen_x = fmaxf(half, fminf((float)d->w - half, g_pen_x));
+    g_pen_y = fmaxf(half, fminf((float)d->h - half, g_pen_y));
+    uint32_t at = doodle_pack(d->steps, g_pen_x, g_pen_y);
+    if (V.line_n && at == g_pen[V.line_n - 1]) return;
+    g_pen[V.line_n++] = at;
+    if (V.line_n < PEN_POINTS) return;
+    end_line();
+    V.line_id++;
+    g_pen[0] = at;
+    V.line_n = 1;
+}
+
+// ---- a drawing and a slogan on a T-shirt
+
+static uint32_t say_shirt(int submit) {
+    char b[100];
+    snprintf(b, sizeof(b), "{%s\"drawingIndex\":%d,\"sloganIndex\":%d}", submit ? "\"action\":\"submit\"," : "", V.drawing_at, V.slogan_at);
+    return say_object(g_response_key, b, submit ? SENT_SUBMIT : SENT_OTHER);
+}
+
+static void read_shirt(void) {
+    const char *drawings = look("drawings"), *slogans = look("slogans");
+    uint32_t id = mix_value(mix_value(2166136261u, drawings), slogans);
+    if (id != g_shirt_id) V.drawing_at = V.slogan_at = 0;
+    if (id != g_shirt_id || V.page != PLAYER_SHIRT) {
+        g_shirt_id = id;
+        V.sent = 0;
+        note("", 0);
+        g_turn++;
+    }
+    V.page = PLAYER_SHIRT;
+    look_str("responseKey", g_response_key, sizeof(g_response_key));
+    const char* d = js_item(drawings, V.drawing_at, &V.drawings);
+    js_str(js_item(slogans, V.slogan_at, &V.slogans), V.choice[0], sizeof(V.choice[0]));
+    V.shirts = 1;
+    V.shirt[0].drawing = drawing_of(js_get(d, "doodle"));
+    V.shirt[0].rgb = js_color(js_get(d, "background"), NULL);
+}
+
+// The drawings this page shows (and those it may show next) are kept.
+static void keep_drawings(void) {
+    int d[DOODLES], n = 0;
+    if (V.page == PLAYER_DRAW) d[n++] = V.canvas;
+    else if (V.page == PLAYER_VOTE && V.shirts) for (int i = 0; i < V.choices; i++) d[n++] = V.shirt[i].drawing;
+    else if (V.page == PLAYER_SHIRT) {
+        JsList l = js_list(look("drawings"));
+        for (const char* c; n < DOODLES - 4 && (c = js_next(&l, NULL));) d[n++] = drawing_of(js_get(c, "doodle"));
+    }
+    doodle_show(d, n);
 }
 
 // What the game sent, for the log.
@@ -771,11 +1143,12 @@ static void read_state(void) {
     if (g_old) look_str("state", kind, sizeof(kind));
     V.offline = 0;
     V.buttons = 0;
+    V.shirts = 0;
     if (!strcmp(kind, "lobby") || !strcmp(kind, "Lobby")) read_lobby(0);
-    else if (!strcmp(kind, "postGame")) {
-        look_str("responseKey", g_response_key, sizeof(g_response_key));
-        read_lobby(1);
-    } else if (!strcmp(kind, "writing")) read_writing(js_true(look("isThriplash")) ? 3 : 1);
+    else if (!strcmp(kind, "postGame")) read_lobby(1);
+    else if (!strcmp(kind, "drawing")) read_drawing();
+    else if (!strcmp(kind, "assembling")) read_shirt();
+    else if (!strcmp(kind, "writing")) read_writing(js_true(look("isThriplash")) ? 3 : 1);
     else if (!strcmp(kind, "EnterSingleText")) read_writing(1);
     else if (!strcmp(kind, "EnterTextList")) read_writing(js_int(look("fieldCount"), 3));
     else if (!strcmp(kind, "voting") || !strcmp(kind, "MakeSingleChoice")) read_vote();
@@ -785,7 +1158,9 @@ static void read_state(void) {
         wait_page(message);
         known = !strcmp(kind, "waiting") || !strcmp(kind, "Logo");
     }
-    if (V.page == PLAYER_LOBBY && !g_old) look_str("responseKey", g_response_key, sizeof(g_response_key));
+    if (V.page != PLAYER_LOBBY && V.page != PLAYER_WRITE) V.quoting = 0;
+    if (V.page != PLAYER_DRAW) V.line_n = 0;
+    keep_drawings();
     if (V.page == was) return;
     logf_pl(2, "player: the game shows \"%s\"", kind);
     if (g_old || !known) { // (the older form is only known from jackbox.tv's own page)
@@ -814,7 +1189,7 @@ static void gone(const char* why) {
     hang_up();
     P.step = STEP_OFF;
     V.page = PLAYER_GONE;
-    V.offline = 0;
+    V.offline = V.shirts = V.quoting = V.line_n = 0;
     note("", 0);
     snprintf(V.message, sizeof(V.message), "%c%s", PLAYER_LINE, why);
     gone_buttons();
@@ -854,13 +1229,36 @@ static struct {
     size_t ctl_n;
     int skip;          // the message is too big, or not text
 } F;
-static char g_msg[65536];
-static size_t g_msg_n;
+// (a drawing's message can be long: then it gets memory of its own)
+static char g_msg_own[65536], *g_msg = g_msg_own;
+static size_t g_msg_n, g_msg_cap = sizeof(g_msg_own);
+#define MSG_MOST (4u << 20)
+
+static void free_message(void) {
+    if (g_msg != g_msg_own) free(g_msg);
+    g_msg = g_msg_own;
+    g_msg_cap = sizeof(g_msg_own);
+    g_msg_n = 0;
+}
+
+// Room for this many bytes more (and a 0). 0: there is none.
+static int message_room(uint64_t more) {
+    if (g_msg_n + more < g_msg_cap) return 1;
+    if (more > MSG_MOST || g_msg_n + more >= MSG_MOST) return 0;
+    size_t cap = (g_msg_n + (size_t)more + 32768) & ~(size_t)16383;
+    char* m = (char*)malloc(cap);
+    if (!m) return 0;
+    memcpy(m, g_msg, g_msg_n);
+    if (g_msg != g_msg_own) free(g_msg);
+    g_msg = m;
+    g_msg_cap = cap;
+    return 1;
+}
 
 static void begin(int step) {
     hang_up();
     memset(&F, 0, sizeof(F));
-    g_msg_n = 0;
+    free_message();
     g_http_n = 0;
     P.step = step;
     P.asked = 0;
@@ -892,7 +1290,8 @@ static void lost(const char* what) {
     P.step = STEP_RETRY;
     P.retry_at = now + wait;
     V.offline = 1;
-    if (V.page == PLAYER_WRITE || V.page == PLAYER_VOTE) { // (not known to have arrived)
+    V.line_n = 0;
+    if (V.page == PLAYER_WRITE || V.page == PLAYER_VOTE || V.page == PLAYER_DRAW || V.page == PLAYER_SHIRT) { // (not known to have arrived)
         V.sent = 0;
         V.chosen = -1;
         g_hand_in = 0;
@@ -912,8 +1311,7 @@ static void base64(const uint8_t* in, size_t n, char* out) {
 }
 
 static void ask(void) {
-    static Out o;
-    o.n = 0;
+    OUT(o, 2600);
     if (P.step == STEP_LOOKUP) {
         put(&o, "GET /api/v2/rooms/");
         put_url(&o, P.room);
@@ -1003,9 +1401,18 @@ static void looked_up(const char* body) {
 // ---------------------------------------------------------------- what the server says
 
 static void take_object(const char* type, const char* o) {
-    char key[80], mine[40], theirs[60], info[40];
-    if (strcmp(type, "object") && strcmp(type, "text")) return;
+    char key[DOODLE_KEY], mine[40], theirs[60], info[40];
     js_str(js_get(o, "key"), key, sizeof(key));
+    if (!strcmp(type, "doodle")) {
+        const Doodle* old = doodle_at(doodle_find(key));
+        int locked = old && old->locked;
+        if (!js_get(o, "val")) return;
+        Doodle* d = doodle_at(read_doodle(key, js_get(o, "val")));
+        if (d) d->locked = locked && d->lines; // (an empty one is a new one)
+        if (!strcmp(key, g_look.key)) g_look.at = 0;
+        return;
+    }
+    if (strcmp(type, "object") && strcmp(type, "text")) return;
     snprintf(mine, sizeof(mine), "player:%d", P.id);
     snprintf(info, sizeof(info), "info:%d", P.id);
     snprintf(theirs, sizeof(theirs), "bc:customer:%s", P.user);
@@ -1021,8 +1428,9 @@ static void take_object(const char* type, const char* o) {
     char* to = !strcmp(key, mine) || !strcmp(key, "player") || !strcmp(key, theirs) ? g_mine
              : !strcmp(key, "room") || !strcmp(key, "bc:room") ? g_room_obj : NULL;
     if (!to) return;
-    if (*val == '"') js_str(val, to, sizeof(g_mine)); // (JSON in a text)
-    else js_copy(val, to, sizeof(g_mine));
+    size_t cap = to == g_mine ? sizeof(g_mine) : sizeof(g_room_obj);
+    if (*val == '"') js_str(val, to, cap); // (JSON in a text)
+    else copy_state(val, to, cap);
     if (!js_get(g_mine, "kind")) { // the older form keeps these in the player's object
         const char* me = js_get(g_mine, "playerInfo");
         char s[40];
@@ -1045,16 +1453,23 @@ static void welcomed(const char* r) {
     P.lost_at = 0;
     P.tries = 0;
     g_asked_n = 0;
+    g_line_seq = 0;
+    memset(&g_look, 0, sizeof(g_look));
+    doodle_forget_all(); // (they come again)
     g_mine[0] = g_room_obj[0] = 0;
     logf_pl(2, "player: in the room as player %d%s", P.id, back ? " again" : "");
-    JsList l = js_list(js_get(r, "entities")); // {"player:2": ["object", {"key":...,"val":...}, {...}], ...}
+    JsList l = js_list(js_get(r, "entities")); // {"player:2": ["object", {"key":...,"val":...}, {"locked":...}], ...}
     while ((e = js_next(&l, &key))) {
-        char type[24];
+        char type[24], name[DOODLE_KEY];
         JsList parts = js_list(e);
         const char* t = js_next(&parts, NULL);
         js_str(t, type, sizeof(type));
         const char* o = t ? js_next(&parts, NULL) : NULL;
-        if (o) take_object(type, o);
+        if (!o) continue;
+        take_object(type, o);
+        js_str(js_get(o, "key"), name, sizeof(name));
+        Doodle* d = strcmp(type, "doodle") ? NULL : doodle_at(doodle_find(name));
+        if (d) d->locked = js_true(js_get(js_next(&parts, NULL), "locked"));
     }
     if (!back) V.page = PLAYER_WAIT; // (so that the first page counts as new)
     read_state();
@@ -1074,7 +1489,7 @@ static void replied(uint32_t re, const char* opcode, const char* result) {
         char msg[120];
         js_str(js_get(result, "msg"), msg, sizeof(msg));
         logf_pl(1, "player: the server refused %s: %s (%d)", what == SENT_TEXT ? "the words" : what == SENT_SUBMIT ? "the answer"
-                : what == SENT_VOTE ? "the vote" : "a request", msg, code);
+                : what == SENT_VOTE ? "the vote" : what == SENT_LINE ? "a line" : what == SENT_LOCK ? "the drawing" : "a request", msg, code);
     }
     if (what == SENT_TEXT) {
         int handing_in = g_hand_in && re == g_hand_in;
@@ -1085,14 +1500,45 @@ static void replied(uint32_t re, const char* opcode, const char* result) {
         } else if (handing_in && code) {
             note("That didn't arrive. Try again.", 1);
             V.sent = 0;
+        } else if (handing_in && V.quoting) {
+            snprintf(g_quote, sizeof(g_quote), "%s", V.text[0]);
+            open_quote(0);
+            read_state();
         } else if (handing_in && !g_old) {
             if (!say_action("submit", SENT_SUBMIT)) V.sent = 0;
         }
-    } else if (code && what == SENT_SUBMIT && V.page == PLAYER_WRITE) {
-        V.sent = 0;
+    } else if (what == SENT_SUBMIT && (V.page == PLAYER_WRITE || V.page == PLAYER_SHIRT)) {
+        if (code) {
+            V.sent = 0;
+            note("That didn't arrive. Try again.", 1);
+        } else if (V.page == PLAYER_WRITE && g_slogans && V.sent) { // (on to the next one)
+            clear_answer();
+            note("Sent! Write another one.", 0);
+            g_next_slogan = 1;
+        }
     } else if (code && what == SENT_VOTE && V.page == PLAYER_VOTE) {
         V.sent = 0;
         V.chosen = -1;
+        note("That didn't arrive. Try again.", 1);
+    } else if (what == SENT_LOCK && V.page == PLAYER_DRAW) {
+        Doodle* d = doodle_at(V.canvas);
+        if (code) {
+            V.sent = 0;
+            note("That didn't arrive. Try again.", 1);
+        } else if (d) {
+            d->locked = 1;
+        }
+    } else if (code && what == SENT_LINE) { // (then the server's drawing is another than the one here)
+        if (V.page == PLAYER_DRAW && !V.sent) note("That didn't arrive. Try again.", 1);
+        look_again(g_canvas, 300);
+    } else if (what == SENT_LOOK && !strcmp(opcode, "doodle")) {
+        g_look.tries = 0;
+        if (g_line_seq > re) look_again(g_look.key, 300); // (lines were added since)
+        else take_object(opcode, result);
+        read_state();
+    } else if (code == 2005 && what == SENT_LOOK && doodle_find(g_look.key) < 0) { // (there's no such drawing: an empty one)
+        doodle_make(g_look.key, 300, 300);
+        read_state();
     }
 }
 
@@ -1113,6 +1559,19 @@ static void take_message(const char* m) {
     }
     if (re && js_int(re, 0) > 0) {
         replied((uint32_t)js_int(re, 0), op, result);
+    } else if (!strncmp(op, "doodle", 6) || !strcmp(op, "lock")) {
+        char key[DOODLE_KEY];
+        js_str(js_get(result, "key"), key, sizeof(key));
+        int d = doodle_find(key), own = js_int(js_get(result, "from"), 0) == P.id; // (own lines are on it already)
+        if (!strcmp(op, "doodle")) {
+            take_object(op, result);
+            const Doodle* new = doodle_at(doodle_find(key));
+            if (V.sent && new && !new->locked && !strcmp(key, g_canvas)) g_canvas[0] = 0; // (the next one, under the same name)
+        } else if (d < 0 || own) return;
+        else if (!strcmp(op, "doodle/line")) read_line(d, js_get(result, "val"));
+        else if (!strcmp(op, "doodle/line/removed")) doodle_cut(d, js_int(js_get(result, "index"), -1));
+        else if (!strcmp(op, "lock")) doodle_at(d)->locked = 1;
+        read_state();
     } else if (!strcmp(op, "object") || !strcmp(op, "text")) {
         snprintf(type, sizeof(type), "%s", op);
         char key[80], mine[40];
@@ -1146,12 +1605,14 @@ static void frame_done(void) {
             lost("the connection was closed");
         }
     } else if (F.op < 8 && F.fin) {
+        uint32_t conn = P.conn;
         if (F.skip) logf_pl(1, "player: a message was too big (or not text)");
         else {
             g_msg[g_msg_n] = 0;
             take_message(g_msg);
         }
-        g_msg_n = 0;
+        if (P.conn != conn) return; // (it ended the connection)
+        free_message();
         F.skip = 0;
     }
 }
@@ -1175,7 +1636,7 @@ static void take_frames(const uint8_t* p, size_t n) {
             F.at = 0;
             F.in_frame = 1;
             F.ctl_n = 0;
-            if (F.op == 2) F.skip = 1;
+            if (F.op == 2 || (F.op < 8 && !F.skip && !message_room(left))) F.skip = 1;
             if (!left) frame_done();
             continue;
         }
@@ -1185,10 +1646,8 @@ static void take_frames(const uint8_t* p, size_t n) {
             F.at++;
             if (F.op >= 8) {
                 if (F.ctl_n + 1 < sizeof(F.ctl)) F.ctl[F.ctl_n++] = b;
-            } else if (g_msg_n + 1 < sizeof(g_msg)) {
+            } else if (!F.skip) {
                 g_msg[g_msg_n++] = (char)b;
-            } else {
-                F.skip = 1;
             }
         }
         p += k;
@@ -1244,7 +1703,7 @@ void player_frame(void) {
         P.heard = P.pinged = now;
     }
     if (state) {
-        static uint8_t chunk[4096];
+        static uint8_t chunk[16384];
         uint32_t n;
         while (P.conn == conn && P.step != STEP_OFF && P.step != STEP_RETRY && (n = plat_sock_recv(sock, chunk, sizeof(chunk)))) {
             P.heard = now;
@@ -1266,10 +1725,14 @@ void player_frame(void) {
         P.pinged = now;
         send_frame(9, "", 0);
     }
-    if (g_draft && !g_old && !V.sent && V.page == PLAYER_WRITE && now - g_draft_at >= DRAFT_MS) {
+    if (g_draft && !g_old && !V.sent && !V.quoting && V.page == PLAYER_WRITE && now - g_draft_at >= DRAFT_MS) {
         char words[PLAYER_FIELDS * PLAYER_TEXT];
         answer(words, sizeof(words));
         say_words(words);
+    }
+    if (g_look.at && now >= g_look.at) {
+        g_look.at = 0;
+        if (say_key("doodle/get", g_look.key, SENT_LOOK)) logf_pl(1, "player: asked for the drawing %s", g_look.key);
     }
 }
 
@@ -1370,7 +1833,11 @@ static void join(const char* s) {
     note("", 0);
     snprintf(V.message, sizeof(V.message), "%cJoining the game...", PLAYER_LINE);
     snprintf(V.name, sizeof(V.name), "%s", P.name);
-    g_prompt_id = g_vote_id = 0;
+    g_prompt_id = g_vote_id = g_shirt_id = 0;
+    g_canvas[0] = 0;
+    g_lines_sent = 0;
+    V.quoting = 0;
+    if (!P.id) g_quote[0] = 0;
     P.lost_at = 0;
     P.tries = 0;
     begin(STEP_LOOKUP);
@@ -1380,7 +1847,7 @@ static void hand_in(void) {
     char words[PLAYER_FIELDS * PLAYER_TEXT];
     answer(words, sizeof(words));
     if (!words[0]) {
-        note("Type an answer first.", 1);
+        note(V.quoting ? "Type your quote first." : g_slogans ? "Type a slogan first." : "Type an answer first.", 1);
         return;
     }
     note("", 0);
@@ -1427,8 +1894,31 @@ static void press_key(uint8_t c) {
         if (V.symbols && c == ' ') V.symbols = 0; // (back to letters after a number)
     }
     V.shift = V.page == PLAYER_NAME || !t[0];
-    if (V.bad) note("", 0);
+    if (V.note[0]) note("", 0);
     g_draft = V.page == PLAYER_WRITE;
+}
+
+static void hand_in_drawing(void) {
+    const Doodle* d = doodle_at(V.canvas);
+    V.line_n = 0;
+    if (!d || !d->lines) {
+        note("Draw something first.", 1);
+        return;
+    }
+    if (!say_key("lock", d->key, SENT_LOCK)) {
+        note("That couldn't be sent. Try again.", 1);
+        return;
+    }
+    V.sent = 1;
+    note("Sent!", 0);
+}
+
+static void turn_shirt(int what) { // (0, 1: the drawing before, the next; 2, 3: the slogan)
+    int* at = what < 2 ? &V.drawing_at : &V.slogan_at, n = what < 2 ? V.drawings : V.slogans;
+    if (n < 2) return;
+    *at = (*at + (what & 1 ? 1 : n - 1)) % n;
+    say_shirt(0); // (what's chosen when time runs out counts)
+    read_state();
 }
 
 void player_press(int id) {
@@ -1444,6 +1934,41 @@ void player_press(int id) {
         if (V.page != PLAYER_WRITE || !writing || !V.quip) return;
         // (the older form: a sign in place of the words)
         if (g_old ? say_words("\xe2\x81\x87") : say_action("safetyQuip", SENT_SUBMIT)) V.sent = 1;
+    } else if (id == PLAYER_IDEA) {
+        if (!V.idea || V.sent || V.offline || (V.page != PLAYER_WRITE && V.page != PLAYER_DRAW)) return;
+        if (say_action("suggestion", SENT_OTHER)) V.idea = 0;
+    } else if (id == PLAYER_QUOTE) {
+        if (!V.quote || V.offline || (V.page != PLAYER_LOBBY && !V.quoting)) return;
+        open_quote(!V.quoting);
+        read_state();
+    } else if (id >= PLAYER_PEN && id < PLAYER_PEN + PLAYER_PENS) {
+        if (V.page != PLAYER_DRAW || V.sent) return;
+        end_line(); // (what's drawn already keeps its colour)
+        V.pen = id - PLAYER_PEN;
+    } else if (id >= PLAYER_WIDTH && id < PLAYER_WIDTH + PLAYER_WIDTHS) {
+        if (V.page != PLAYER_DRAW || V.sent) return;
+        end_line();
+        V.width = id - PLAYER_WIDTH;
+    } else if (id >= PLAYER_PAPER && id < PLAYER_PAPER + PLAYER_PAPERS) {
+        if (V.page != PLAYER_DRAW || V.sent || V.offline) return;
+        V.paper = id - PLAYER_PAPER;
+        say_paper();
+    } else if (id == PLAYER_UNDO) {
+        const Doodle* d = V.page == PLAYER_DRAW && !V.sent && !V.offline ? doodle_at(V.canvas) : NULL;
+        uint32_t seq = d && d->lines ? say_key("doodle/undo", d->key, SENT_LINE) : 0;
+        if (!seq) return;
+        g_line_seq = seq;
+        doodle_cut(V.canvas, -1);
+        if (V.bad) note("", 0);
+    } else if (id == PLAYER_SUBMIT) {
+        if (V.sent || V.offline) return;
+        if (V.page == PLAYER_DRAW) hand_in_drawing();
+        else if (V.page == PLAYER_SHIRT && V.drawings && V.slogans && say_shirt(1)) {
+            V.sent = 1;
+            note("Sent!", 0);
+        }
+    } else if (id >= PLAYER_TURN && id < PLAYER_TURN + 4) {
+        if (V.page == PLAYER_SHIRT && !V.sent && !V.offline) turn_shirt(id - PLAYER_TURN);
     } else if (id >= PLAYER_PICK && id < PLAYER_PICK + PLAYER_AVATARS) {
         int i = id - PLAYER_PICK;
         if (V.page != PLAYER_LOBBY || i >= V.avatars || !V.avatar_free[i]) return;
@@ -1476,13 +2001,15 @@ void player_press(int id) {
 }
 
 int player_plays(const char* game) {
-    return !strcmp(game, "quiplash3");
+    return !strcmp(game, "quiplash3") || !strcmp(game, "awshirt"); // (Tee K.O.)
 }
 
 void player_open(const char* room, const char* name) {
     if (P.step != STEP_OFF) return;
     memset(&V, 0, sizeof(V));
     V.chosen = -1;
+    V.canvas = -1;
+    V.pen = PLAYER_PENS - 1; // (white: it shows on every colour there is to draw on)
     V.page = PLAYER_NAME;
     V.fields = 1;
     V.max_len = PLAYER_NAME_LEN;
@@ -1509,6 +2036,8 @@ void player_stop(void) {
     hang_up();
     P.step = STEP_OFF;
     memset(&V, 0, sizeof(V));
+    free_message();
+    doodle_forget_all();
 }
 
 const PlayerView* player_view(void) {
