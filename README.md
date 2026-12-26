@@ -4,6 +4,8 @@ This fork adds what the Jackbox Party Starter needs to run on the Wii U: interne
 
 **You need your own copy of a Jackbox game (known working: Pack 7, Pack 9, Party Starter (recommended)), patched to run in Flash Player.** I can't share the game files because I am being very careful about this projects legality (I don't want Jackbox to hate me for this lmao), and this guide is not perfect yet. The steps below are the outline. An AI assistant (Claude, Codex, ...) can help point you in the right direction if you point it at this file.
 
+This requires an Aroma modded console (wiiu.hacks.guide). Tiramisu/Haxchi/Mocha/Stock/Other HB setups will not work using this build. While a private, installable version compatible with these legacy homebrew setups exists, it has not been release due to containing Nintendo Keys and Jackbox copyright material.
+
 | Game | Status |
 | --- | --- |
 | Quiplash 3 | Works, with room codes and phones. It can still glitch or crash near the end of a game (in the last round, Thriplash) when the console runs low on memory. A fix is being tested. |
@@ -77,9 +79,9 @@ There's also a version that boots straight into Jackbox from its own Wii U menu 
 
 NOTE: This project used a lot of Claude code. Could it have been done by hand? Maybe. By me, with my schedule? nope lmao.
 
-DISCLAIMER: THIS PROJECT IS NOT AFFILIATED WITH NINTENDO, JACKBOX GAMES, JELLYVISION, ADOBE, FMOD, OR CRI MIDDLEWARE.
+DISCLAIMER: THIS PROJECT IS NOT AFFILIATED WITH NINTENDO, JACKBOX GAMES, JELLYVISION, ADOBE, MACROMEDIA, RUFFLE, FMOD, OR CRI MIDDLEWARE. IF ANY SAID PARTIES WISH FOR THIS PROJECT TO BE REMOVED PLEASE CONTACT ME AND I WILL DO SO. THIS PROJECT DOES NOT CONTAIN COPYRIGHT MATERIAL FROM ANY SAID PARTIES.
 
-#Running it in Ruffle on PC/Mac
+Running it in Ruffle on PC/Mac
 A Mac version of the custom Ruffle patch exists. Will upload here in the future.
 ---
 
