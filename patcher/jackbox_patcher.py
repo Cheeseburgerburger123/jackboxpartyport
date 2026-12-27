@@ -11,15 +11,18 @@ too: it is searched. The output folder (default: next to this script, named afte
 the original install is only read. Copy it to the SD card as sd:/wiiu/apps/flashplayeremu/swf/<loader>/.
 
 What it does:
-  1. copies the game, leaving out the CRIWARE .usm videos (replaced in step 5);
+  1. copies the game, leaving out the CRIWARE .usm videos (replaced in step 6) and the .ogg sounds (step 4);
   2. patches the loader SWF with FFDec: getUrl fix, and AudioEvent plays MP3s instead of FMOD
      (loader_patch.py, audio_fallback.as);
   3. edits every jbg.config.jet (env air, .mp3/.flv, debug and logging off, ...);
-  4. extracts every sound from the FMOD .bank files to fmod/<bank>/<name>.mp3 and writes
+  4. converts the game's loose .ogg sounds (the narrator's lines, spoken prompts, some music) to .mp3;
+  5. extracts every sound from the FMOD .bank files to fmod/<bank>/<name>.mp3 and writes
      fmod/fmod-index.json, which the patched AudioEvent reads to find each sound;
-  5. converts every .usm video to a 640x360 H.264 .flv the Wii U can decode;
-  6. makes the gamepad/ folder for the Jackbox app's GamePad screen: fonts exported from the
+  6. converts every .usm video to a 640x360 H.264 .flv the Wii U can decode;
+  7. makes the gamepad/ folder for the Jackbox app's GamePad screen: fonts exported from the
      lobby SWF (Quiplash 3: StaffordPro Bold/Medium, langoPX) and the lobby video.
+
+Games already on the SD card are brought up to date with --doctor <SD card> (doctor.py).
 
 Needs: Python 3.8+, ffmpeg, vgmstream-cli, Java 11+, and the Python package wannacri.
 On a Mac with Homebrew:
@@ -42,11 +45,17 @@ import threading
 import time
 import urllib.request
 import zipfile
+import zlib
 from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 from patcher_version import VERSION  # noqa: E402
+
+if __name__ == "__main__":
+    # The patcher's other files import jackbox_patcher: give them this copy of it, not a second one (which would
+    # have its own log and its own PatcherError, that nothing here would catch).
+    sys.modules.setdefault("jackbox_patcher", sys.modules["__main__"])
 
 FFDEC_VERSION = "26.6.0"
 FFDEC_URL = ("https://github.com/jindrapetrik/jpexs-decompiler/releases/download/"
@@ -118,6 +127,7 @@ class Progress:
         self.done = self.done_count = 0
         self.t0 = time.monotonic()
         self.shown = self.printed = 0.0
+        self.finished = False
         self.lock = threading.Lock()
         self.show(force=True)
 
@@ -142,7 +152,8 @@ class Progress:
 
     def show(self, force=False):
         now = time.monotonic()
-        finished = self.done >= self.total
+        finished = self.done >= self.total and not self.finished  # (100% is only said once)
+        self.finished = self.finished or finished
         if not (force or finished) and now - self.shown < 0.5:
             return
         self.shown = now
@@ -159,7 +170,15 @@ def die(msg):
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **kw)
+
+
+def run_ffmpeg(cmd, **kw):
+    """Run ffmpeg. A full card stops everything: whatever else it made would be cut off or missing."""
+    r = run(cmd, **kw)
+    if "no space left" in r.stdout.lower():
+        die("there's no space left on the card (or on this computer's disk). Free some, then do this again")
+    return r
 
 
 # ---------------------------------------------------------------- tools
@@ -188,7 +207,7 @@ def check_tools(args):
         tools["vgmstream"] = args.vgmstream or find_tool("vgmstream-cli", ("vgmstream_cli", "vgmstream"))
         if not tools["vgmstream"]:
             missing.append("vgmstream-cli (brew install vgmstream)")
-    if not (args.skip_audio and args.skip_video):
+    if not (args.skip_audio and args.skip_video and args.skip_ogg):
         tools["ffmpeg"] = find_tool("ffmpeg")
         if not tools["ffmpeg"]:
             missing.append("ffmpeg (brew install ffmpeg)")
@@ -209,13 +228,19 @@ def check_tools(args):
 def download(url, dest):
     """url to the file dest; True if it worked."""
     try:
-        urllib.request.urlretrieve(url, dest)
+        # (urlretrieve has no time limit: it waited for ever on a network that answers nothing.)
+        with urllib.request.urlopen(url, timeout=30) as r, open(dest, "wb") as f:
+            shutil.copyfileobj(r, f)
+            size = r.headers.get("Content-Length")
+        if size and int(size) != os.path.getsize(dest):
+            raise OSError("cut off")
         return True
     except Exception:  # noqa: BLE001
         # python.org's Python on a Mac has no certificates until "Install Certificates.command" is run;
         # the system's curl has them.
         curl = find_tool("curl")
-        return bool(curl) and run([curl, "-fsSL", "-o", str(dest), url]).returncode == 0
+        return bool(curl) and run([curl, "-fsSL", "--connect-timeout", "30", "--speed-limit", "1", "--speed-time",
+                                   "30", "-o", str(dest), url]).returncode == 0
 
 
 def get_ffdec(args):
@@ -274,10 +299,24 @@ def find_game_root(src):
     return swf.parent, swf.stem
 
 
-def copy_game(src, out):
-    # Left out: the videos (converted later), Mac Finder files, and on Windows, where the game's files sit
-    # next to its .exe, the program itself and its Adobe AIR runtime (Flashplayer Emu needs neither).
-    skip_ext = (".usm", ".exe", ".dll")
+def missing_quips(out):
+    """[(file, where it's missing)]: Quiplash 3 looks for its safety quips under content/en/."""
+    return [(f, f.parent / "en" / f.name) for f in sorted(out.glob("games/*/content/*SafetyQuips.jet"))
+            if not f.name.startswith("._") and (f.parent / "en").is_dir() and not (f.parent / "en" / f.name).exists()]
+
+
+def add_quips(out):
+    for f, en in missing_quips(out):
+        shutil.copy2(f, en)
+        log(f"  copied {f.relative_to(out)} into content/en/")
+
+
+def copy_game(src, out, with_ogg=False):
+    # Left out: the videos and .ogg sounds (converted later), Mac Finder files, and what only runs on a computer: on
+    # Windows, where the game's files sit next to its .exe, the program itself and its Adobe AIR runtime, and any Mac
+    # program that comes with the game (Drawful 2's SaveConverter.app: 63 MB).
+    skip_ext = (".usm", ".exe", ".dll", ".app") + (() if with_ogg else (".ogg",))
+
     def ignore(d, names):
         return [n for n in names if n.lower().endswith(skip_ext) or n.startswith("._") or n == ".DS_Store"
                 or n.lower() in ("adobe air", "meta-inf")]
@@ -285,7 +324,7 @@ def copy_game(src, out):
         die(f"{out} already exists. Delete it or pick another output folder.")
     log(f"Copying the game to {out} ...")
     total = files = 0
-    for d, dirs, names in os.walk(src):
+    for d, dirs, names in os.walk(src, followlinks=True):  # (as copytree does)
         skip = set(ignore(d, dirs + names))
         dirs[:] = [n for n in dirs if n not in skip]
         for n in names:
@@ -313,12 +352,7 @@ def copy_game(src, out):
         return d
 
     shutil.copytree(src, out, ignore=ignore, copy_function=copy_file)
-    # Quiplash 3 looks for its safety quips under content/en/.
-    for f in out.glob("games/*/content/*SafetyQuips.jet"):
-        en = f.parent / "en" / f.name
-        if (f.parent / "en").is_dir() and not en.exists():
-            shutil.copy2(f, en)
-            log(f"  copied {f.relative_to(out)} into content/en/")
+    add_quips(out)
 
 
 # ---------------------------------------------------------------- 2. loader
@@ -331,6 +365,8 @@ def patch_loader(out, loader, java, ffdec):
         tmp = Path(tmp)
         r = run([java, "-jar", str(ffdec), "-selectclass", ",".join(PATCHED_CLASSES),
                  "-export", "script", str(tmp / "exp"), str(swf)])
+        if r.returncode != 0:
+            die(f"FFDec couldn't read {swf.name}:\n" + r.stdout[-2000:])
         scripts = tmp / "exp" / "scripts"
         ae = scripts / "jackboxgames/nativeoverride/AudioEvent.as"
         jl = scripts / "jackboxgames/loader/JBGLoader.as"
@@ -371,27 +407,54 @@ def set_key(text, key, value, after="env"):
     return re.sub(r"\{", '{"%s":"%s",' % (key, value), text, count=1)
 
 
-def patch_configs(out):
-    for cfg in [out / "jbg.config.jet"] + sorted(out.glob("games/*/jbg.config.jet")):
-        if not cfg.is_file():
-            continue
-        t = cfg.read_text(encoding="utf-8")
-        t = set_key(t, "audio-extension", ".mp3")
-        t = set_key(t, "video-extension", ".flv")
-        t = set_key(t, "supportsFullScreen", "false")
-        t = set_key(t, "env", "air")
-        is_root = cfg.parent == out
-        if is_root:
-            t = set_key(t, "videoplayer", "false")
-            t = set_key(t, "debug", "false", after="videoplayer")
-            t = set_key(t, "logging", "false", after="videoplayer")
-        else:
-            t = set_key(t, "debug", "false")
-            t = set_key(t, "logging", "false")
-            t = set_key(t, "swfRoot", "games/" + cfg.parent.name)
-        json.loads(t)  # still valid JSON?
-        cfg.write_text(t, encoding="utf-8")
+def config_files(out):
+    return [c for c in [out / "jbg.config.jet"] + sorted(out.glob("games/*/jbg.config.jet")) if c.is_file()]
+
+
+def read_config(cfg):
+    """A jbg.config.jet's settings as a dict ({} if it can't be read)."""
+    try:
+        d = json.loads(Path(cfg).read_text(encoding="utf-8-sig"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def fixed_config(cfg, out):
+    """The text of a jbg.config.jet with what Flashplayer Emu needs set in it."""
+    t = cfg.read_text(encoding="utf-8")
+    t = set_key(t, "audio-extension", ".mp3")
+    t = set_key(t, "video-extension", ".flv")
+    t = set_key(t, "supportsFullScreen", "false")
+    t = set_key(t, "env", "air")
+    if cfg.parent == out:
+        t = set_key(t, "videoplayer", "false")
+        t = set_key(t, "debug", "false", after="videoplayer")
+        t = set_key(t, "logging", "false", after="videoplayer")
+    else:
+        t = set_key(t, "debug", "false")
+        t = set_key(t, "logging", "false")
+        t = set_key(t, "swfRoot", "games/" + cfg.parent.name)
+    json.loads(t.lstrip("\ufeff"))  # still valid JSON?
+    return t
+
+
+def patch_configs(out, configs=None):
+    for cfg in config_files(out) if configs is None else configs:
+        cfg.write_text(fixed_config(cfg, out), encoding="utf-8")
         log(f"  edited {cfg.relative_to(out)}")
+
+
+def wrong_configs(out):
+    """The jbg.config.jet files of a patched game that aren't set the way Flashplayer Emu needs."""
+    def values(d):  # (letter case doesn't matter in any of them: true/True, games/Quiplash3)
+        return {k: str(v).lower() for k, v in d.items()}
+    wrong = []
+    for cfg in config_files(out):
+        now = read_config(cfg)
+        if now and values(now) != values(json.loads(fixed_config(cfg, out).lstrip("\ufeff"))):
+            wrong.append(cfg)
+    return wrong
 
 
 # ---------------------------------------------------------------- 3b. GamePad art
@@ -453,7 +516,93 @@ def gamepad_videos(out, art=GAMEPAD_ART):
             log(f"  gamepad/{game}_video.flv")
 
 
-# ---------------------------------------------------------------- 4. audio
+# ---------------------------------------------------------------- 4. the game's loose sounds
+
+# How many sounds one ffmpeg converts: most take less time than ffmpeg takes to start (8 at a time was 1.7 times as
+# fast as one by one; more than that wasn't any faster).
+MP3_BATCH = 8
+
+
+def _to_mp3(ffmpeg, pairs):
+    """Convert [(sound file, mp3)] with one ffmpeg: None if it worked, else what it said."""
+    parts = [Path(str(mp3) + ".part") for _, mp3 in pairs]
+    cmd = [ffmpeg, "-y", "-v", "error", "-nostdin"]
+    for sound, _ in pairs:
+        cmd += ["-i", str(sound)]
+    for i, part in enumerate(parts):
+        cmd += ["-map", f"{i}:a:0", "-map_metadata", str(i), "-ar", "44100", "-c:a", "libmp3lame", "-q:a", "4",
+                "-f", "mp3", str(part)]
+    try:
+        r = run_ffmpeg(cmd)
+        if r.returncode == 0 and all(p.is_file() and p.stat().st_size for p in parts):
+            for part, (_, mp3) in zip(parts, pairs):
+                os.replace(part, mp3)
+            return None
+        return (r.stdout.strip() or "ffmpeg made nothing of it").splitlines()[0][:300]
+    finally:
+        for part in parts:
+            if part.exists():
+                part.unlink()
+
+
+def to_mp3(ffmpeg, pairs):
+    """Convert [(sound file, mp3)]. Returns {sound file: what ffmpeg said} for those that failed. An .mp3 only gets
+    its name once it's whole, so stopping half-way never leaves a cut-off one that looks finished."""
+    failed = {}
+    for i in range(0, len(pairs), MP3_BATCH):
+        batch = pairs[i:i + MP3_BATCH]
+        if _to_mp3(ffmpeg, batch):  # one bad file fails its whole batch: try each by itself
+            for pair in batch:
+                said = _to_mp3(ffmpeg, [pair])
+                if said:
+                    failed[pair[0]] = said
+    return failed
+
+
+def loose_ogg(folder):
+    """The .ogg files in a game's folder that have no .mp3 beside them. Not every sound is in the FMOD banks: the
+    narrator's lines, spoken prompts and some of the music are .ogg files, which Flashplayer Emu can't play."""
+    found = []
+    for d, _, names in os.walk(folder):
+        there = {n.lower() for n in names}
+        found += [Path(d) / n for n in names if n.lower().endswith(".ogg") and not n.startswith("._")
+                  and n[:-4].lower() + ".mp3" not in there]
+    return sorted(found)
+
+
+def convert_ogg(src, out, tools, jobs, replace=False):
+    """Every loose .ogg in src becomes an .mp3 at the same place in out. With `replace` (a game already on the card:
+    src is out) each .ogg is deleted once its .mp3 is there. Returns how many couldn't be converted."""
+    files = loose_ogg(src)
+    if not files:
+        return 0
+    log(f"Converting {len(files):,} loose sounds (.ogg: the narrator, prompts and some music) to MP3 ...")
+    prog = Progress("Loose sounds", len(files), len(files), "files")
+    failed = {}
+
+    def one(batch):
+        pairs = [(f, out / f.relative_to(src).with_suffix(".mp3")) for f in batch]
+        for d in set() if replace else {mp3.parent for _, mp3 in pairs}:
+            d.mkdir(parents=True, exist_ok=True)
+        bad = to_mp3(tools["ffmpeg"], pairs)
+        for ogg, mp3 in pairs:
+            if replace and ogg not in bad:
+                ogg.unlink()
+            elif not replace and ogg in bad:
+                shutil.copyfile(ogg, mp3.with_suffix(".ogg"))  # for Jackbox Doctor to try again
+        failed.update(bad)
+        prog.add(len(batch), len(batch))
+    with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
+        list(ex.map(one, [files[i:i + MP3_BATCH] for i in range(0, len(files), MP3_BATCH)]))
+    log(f"  {len(files) - len(failed):,} converted in {_duration(time.monotonic() - prog.t0)}")
+    for f, why in sorted(failed.items())[:5]:
+        log(f"  couldn't convert {f.relative_to(src)}: {why}")
+    if len(failed) > 5:
+        log(f"  ... and {len(failed) - 5:,} more")
+    return len(failed)
+
+
+# ---------------------------------------------------------------- 5. audio
 
 def normalize(s):
     s = re.sub(r"[^a-z0-9]", "", s.lower())
@@ -479,8 +628,8 @@ def bank_list(out):
     seen = {}
     for b in sorted(out.rglob("*.bank"), key=lambda p: len(p.parts)):
         n = b.stem
-        if n.lower().endswith(".strings") or n.lower().startswith("master bank"):
-            continue
+        if n.lower().endswith(".strings") or n.lower().startswith("master bank") or n.startswith("._"):
+            continue  # ("._" files are macOS's own notes about a file, left on cards)
         seen.setdefault(n, b)  # PAUSE.bank is in several folders: once is enough
     return seen
 
@@ -510,16 +659,10 @@ def extract_bank(name, bank, out, tools):
         wavs.sort()
         if not wavs:
             return name, 0, "vgmstream couldn't read it: " + r.stdout.strip()[-300:], {}
-        fails, numbered = 0, {}
         stems = mp3_stems(name, [(number, stem) for number, stem, _ in wavs])
-        for number, _, w in wavs:
-            stem = stems[number]
-            rr = run([tools["ffmpeg"], "-y", "-v", "error", "-i", str(w), "-ar", "44100",
-                      "-c:a", "libmp3lame", "-q:a", "4", str(dest / (stem + ".mp3"))])
-            fails += rr.returncode != 0
-            if rr.returncode == 0:
-                numbered[number] = f"fmod/{name}/{stem}.mp3"
-        return name, len(wavs) - fails, (f"{fails} couldn't be converted" if fails else ""), numbered
+        failed = to_mp3(tools["ffmpeg"], [(w, dest / (stems[number] + ".mp3")) for number, _, w in wavs])
+        numbered = {number: f"fmod/{name}/{stems[number]}.mp3" for number, _, w in wavs if w not in failed}
+        return name, len(numbered), (f"{len(failed)} couldn't be converted" if failed else ""), numbered
 
 
 def bank_prefix(names):
@@ -598,8 +741,8 @@ def mix_event(out, dest, length, parts, ffmpeg):
         # One sound, only cut (e.g. at its loop's end): copy that stretch of the MP3 without re-encoding.
         f, _, _, off, _ = parts[0]
         try:
-            r = run([ffmpeg, "-y", "-v", "error", "-ss", f"{off:.4f}", "-i", str(out / f), "-t", f"{length:.4f}",
-                     "-c", "copy", str(out / dest)], timeout=MIX_TIMEOUT)
+            r = run_ffmpeg([ffmpeg, "-y", "-v", "error", "-ss", f"{off:.4f}", "-i", str(out / f),
+                            "-t", f"{length:.4f}", "-c", "copy", str(out / dest)], timeout=MIX_TIMEOUT)
             if r.returncode == 0 and (out / dest).is_file():
                 return True
         except subprocess.TimeoutExpired:
@@ -618,7 +761,7 @@ def mix_event(out, dest, length, parts, ffmpeg):
     cmd += ["-filter_complex", graph, "-map", "[m]", "-t", f"{length:.4f}", "-ar", "44100",
             "-c:a", "libmp3lame", "-q:a", "4", str(out / dest)]
     try:
-        r = run(cmd, timeout=MIX_TIMEOUT)
+        r = run_ffmpeg(cmd, timeout=MIX_TIMEOUT)
     except subprocess.TimeoutExpired:
         log(f"  {dest}: ffmpeg took over {MIX_TIMEOUT // 60} minutes, so it was stopped")
         return False
@@ -632,7 +775,8 @@ def event_sounds(out, banks, numbered, ffmpeg=None, jobs=4):
     import fmod_bank
     names = {}
     for sb in out.rglob("*.strings.bank"):
-        names.update(fmod_bank.read_strings(sb))
+        if not sb.name.startswith("._"):
+            names.update(fmod_bank.read_strings(sb))
     events, mixes = {}, []
     if (out / MIX_DIR).is_dir():
         shutil.rmtree(out / MIX_DIR)
@@ -713,7 +857,30 @@ def build_index(out, events=None):
         f"{len(keys)} sound names for the rest, {len(overrides)} fixed events")
 
 
+DONE_FILE = "_patcher/version.json"
+
+
+def done_with(out):
+    """{part: the version of the patcher that last did it} for a patched game: "sounds" (its sound list) and "loader"
+    (its sound code). Empty for one done by hand, or before this was kept."""
+    d = read_config(out / DONE_FILE)
+    return {k: v for k, v in d.items() if isinstance(v, str)}
+
+
+def note_done(out, version, *parts):
+    """Keep that `version` did `parts` ("sounds", "loader"). None forgets who did, while they're being redone."""
+    d = done_with(out)
+    for p in parts:
+        d.pop(p, None)
+        if version:
+            d[p] = version
+    f = out / DONE_FILE
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps(d, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def convert_audio(out, tools, jobs):
+    note_done(out, None, "sounds")
     banks = bank_list(out)
     log(f"Extracting sounds from {len(banks)} FMOD banks ...")
     prog = Progress("Sounds", sum(b.stat().st_size for b in banks.values()), len(banks), "banks")
@@ -729,13 +896,16 @@ def convert_audio(out, tools, jobs):
             log(f"  {name}: {n} sounds" + (f" ({problem})" if problem else ""))
     try:
         events = event_sounds(out, banks, numbered, tools.get("ffmpeg"), jobs)
+    except PatcherError:
+        raise  # (the card is full)
     except Exception as e:  # noqa: BLE001 - never lose the whole run over this
         log(f"  couldn't read the events from the banks ({e!r}); matching by sound names only")
         events = {}
     build_index(out, events)
+    note_done(out, VERSION, "sounds")
 
 
-# ---------------------------------------------------------------- 5. video
+# ---------------------------------------------------------------- 6. video
 
 def convert_one_video(usm, dst, tools):
     from wannacri.usm import Usm
@@ -758,7 +928,7 @@ def convert_one_video(usm, dst, tools):
                 "-g", "30", "-crf", "23", "-preset", "medium"]
         cmd += (["-c:a", "libmp3lame", "-ar", "44100", "-b:a", "128k"] if audios else ["-an"])
         cmd += ["-f", "flv", str(dst)]
-        r = run(cmd)
+        r = run_ffmpeg(cmd)
         if r.returncode != 0:
             return f"{usm.name}: ffmpeg failed: {r.stdout.strip()[-300:]}"
     return None
@@ -792,6 +962,7 @@ def convert_videos(src, out, tools, jobs):
 
 APP_REL = Path("wiiu/apps/flashplayeremu")
 RELEASE = "https://github.com/Cheeseburgerburger123/jackboxpartyport/releases/download/flashplayeremu-latest/"
+EMULATOR_VERSION = "flashplayeremu-version.txt"  # beside the .wuhb: the build the patcher put there
 # Game folders under swf/ that are Jackbox games (for autostart.txt): the loader's name.
 JACKBOX_FOLDER = re.compile(r"^(TJ\w*Loader|Drawful2|Quiplash\w*|Fib\w*)$", re.I)
 
@@ -818,34 +989,67 @@ def find_sd_cards():
     return out
 
 
-def install_emulator(sd):
-    """Put the latest published Flashplayer Emu on the card, unless it's already there."""
-    app = sd / APP_REL
-    app.mkdir(parents=True, exist_ok=True)
-    mine = app / "flashplayeremu-version.txt"
+def published_emulator():
+    """The published build of Flashplayer Emu ("6f9eec2 run #87"), or None if that can't be checked."""
     with tempfile.TemporaryDirectory() as tmp:
         ver = Path(tmp) / "version.txt"
         if not download(RELEASE + "version.txt", ver):
+            return None
+        build = ver.read_text(encoding="ascii", errors="replace").strip()
+        # (Some networks answer everything with a page of their own.)
+        return build if re.fullmatch(r"[0-9a-f]{7,40} run #\d+", build) else None
+
+
+def card_emulator(sd):
+    """The build of Flashplayer Emu on the card, "" if nothing says which, or None if there's none."""
+    import wuhb_brand
+    app = Path(sd) / APP_REL
+    wuhb, noted = wuhb_brand.find_wuhb(app), app / EMULATOR_VERSION
+    if wuhb is None:
+        return None
+    return wuhb_brand.build(wuhb) or (noted.read_text(encoding="ascii", errors="replace").strip()
+                                      if noted.is_file() else "")
+
+
+def emulator_is_old(have, latest):
+    """Whether to replace the card's build with the published one. Not if it's a newer one (a test build from the
+    repository's Actions tab), going by the run numbers."""
+    def number(build):
+        m = re.search(r"#(\d+)", build or "")
+        return int(m.group(1)) if m else 0
+    return have != latest and number(have) <= number(latest)
+
+
+def install_emulator(sd):
+    """Put the latest published Flashplayer Emu on the card, unless it's already there. True if the card has the
+    latest (or a newer one)."""
+    app = sd / APP_REL
+    app.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        latest = published_emulator()
+        if latest is None:
             log("  couldn't check for Flashplayer Emu online (no internet, or no published build yet); "
                 "leaving the card's as it is")
-            return
-        latest = ver.read_text(encoding="ascii", errors="replace").strip()
-        have = mine.read_text(encoding="ascii", errors="replace").strip() if mine.exists() else ""
-        if have == latest and (app / "flashplayeremu.wuhb").exists():
-            log(f"  Flashplayer Emu is up to date ({latest})")
-            return
+            return False
+        have = card_emulator(sd)
+        if have is not None and not emulator_is_old(have, latest):
+            log(f"  Flashplayer Emu is up to date ({latest})" if have == latest else
+                f"  the card's Flashplayer Emu ({have}) is newer than the published one ({latest}): left as it is")
+            return True
         wuhb = Path(tmp) / "flashplayeremu.wuhb"
         log(f"  downloading Flashplayer Emu ({latest}) ...")
-        if not download(RELEASE + "flashplayeremu.wuhb", wuhb) or wuhb.stat().st_size < 1_000_000:
+        if not download(RELEASE + "flashplayeremu.wuhb", wuhb) or wuhb.stat().st_size < 1_000_000 \
+                or wuhb.read_bytes()[:4] != b"WUHB":
             log("  couldn't download Flashplayer Emu; leaving the card's as it is")
-            return
+            return False
         # Another copy straight in wiiu/apps would show up as a second icon: set it aside.
         for old in (sd / "wiiu" / "apps").glob("flashplayeremu*.wuhb"):
             old.rename(old.with_name(old.name + ".old"))
             log(f"  set aside the other copy: {old.name} -> {old.name}.old")
         shutil.copyfile(wuhb, app / "flashplayeremu.wuhb")
-        mine.write_text(latest, encoding="ascii")
+        (app / EMULATOR_VERSION).write_text(latest, encoding="ascii")
         log(f"  Flashplayer Emu {latest} put in {APP_REL.as_posix()}/" + (f" (was {have})" if have else ""))
+        return True
 
 
 def folder_loader(folder):
@@ -995,7 +1199,7 @@ def run_patcher(args):
     else:
         out = Path(args.output or (HERE / game_folder_name(args.game, loader))).expanduser().resolve()
     log(f"Game: {loader} in {src}")
-    copy_game(src, out)
+    copy_game(src, out, with_ogg=args.skip_ogg)
     try:
         import wuhb_brand
         wuhb_brand.save_identity(Path(str(args.game).strip().strip('"')).expanduser(), out, log)
@@ -1004,11 +1208,16 @@ def run_patcher(args):
     if not args.skip_loader:
         log("Patching the loader ...")
         patch_loader(out, loader, tools["java"], get_ffdec(args))
+        note_done(out, VERSION, "loader")
     log("Editing the configs ...")
     patch_configs(out)
     if not args.skip_loader:
         log("GamePad fonts ...")
         gamepad_fonts(out, tools["java"], get_ffdec(args))
+    if args.skip_ogg:
+        log("Loose .ogg sounds: skipped (the narrator will be silent)")
+    else:
+        convert_ogg(src, out, tools, args.jobs)
     if args.skip_audio:
         log("Sounds: skipped (most of the game will be silent)")
     else:
@@ -1044,71 +1253,124 @@ def find_patched(folder):
     die(f"no loader SWF (TJSPLoader.swf, TJPPLoader.swf, Drawful2.swf ...) in {out}")
 
 
+def game_build(folder):
+    """(name, build number, build date) from a game's main config: the same in a patched copy and its original."""
+    d = read_config(Path(folder) / "jbg.config.jet")
+    return tuple(str(d.get(k) or "") for k in ("gameName", "buildVersion", "buildTimeStamp"))
+
+
+def has_sound_code(swf):
+    """Whether a loader has been given the MP3 sound code, by this patcher or by hand."""
+    try:
+        d = Path(swf).read_bytes()
+        return b"fmod-index.json" in (zlib.decompress(d[8:]) if d[:3] == b"CWS" else d)
+    except (OSError, zlib.error):
+        return False
+
+
 def original_loader(out, loader, game=None):
-    """The loader as the game came, to patch again: the one kept beside the patched one, or (a copy patched by
-    hand has none) the original game's. None if there's neither."""
+    """The loader as the game came, to patch again: the one kept beside the patched one, the one that's there if it was
+    never patched, or (a copy patched by hand has neither) the original game's. None if there's none of those."""
+    swf = out / (loader + ".swf")
     orig = out / (loader + ".swf.orig")
     if orig.is_file():
         return orig
+    if not has_sound_code(swf):
+        return swf
     if not game:
         return None
     src, src_loader = find_game_root(game)
     if src_loader.lower() != loader.lower():
         die(f"the original game is {src_loader}, but the patched folder is {loader}: choose the same game")
-    if src.resolve() == out.resolve():
-        die(f"{src} is the patched copy itself: choose the original game (in Steam: right-click the game > "
+    if src.resolve() == out.resolve() or has_sound_code(src / (src_loader + ".swf")):
+        die(f"{src} is a patched copy itself: choose the original game (in Steam: right-click the game > "
             "Manage > Browse local files)")
+    (name, *build), (its_name, *its_build) = game_build(out), game_build(src)
+    if name and its_name and name != its_name:
+        die(f"that's another game with the same loader ({its_name}, not {name}): choose the same game")
+    if all(build + its_build) and build != its_build:
+        die(f"that's another version of the game (build {its_build[0]} of {its_build[1]}, but {out.name} is build "
+            f"{build[0]} of {build[1]}). Patch the whole game again from it instead")
     return src / (src_loader + ".swf")
 
 
 def repatch_loader(out, loader, args, tools):
-    """Patch the loader again from its original, so it has this version's sound code."""
+    """Patch the loader again from its original, so it has this version's sound code. False if it was left as it is
+    (the log says why)."""
     swf, orig = out / (loader + ".swf"), original_loader(out, loader, args.game)
     if orig is None:
         log(f"  {swf.name} is NOT updated: there's no {swf.name}.orig beside it, so it was patched by hand or with "
             "something else.\n  Its old sound code can't read the new sound list. Do this again with the original "
             "game chosen as well.")
-        return
+        return False
+    by_hand = out / (loader + ".swf.byhand")
+    if orig.parent != out and not by_hand.exists():
+        shutil.copyfile(swf, by_hand)  # somebody's own work: keep it
+        log(f"  the loader patched by hand is kept as {by_hand.name}")
     with tempfile.TemporaryDirectory() as tmp:
         before, done = Path(tmp) / swf.name, False
         shutil.copy2(swf, before)
         try:
-            shutil.copy2(orig, swf)
+            if orig != swf:
+                shutil.copy2(orig, swf)
             done = patch_loader(out, loader, tools["java"], get_ffdec(args))
         finally:
             if not done:
                 shutil.copy2(before, swf)  # an unpatched loader would be worse than the one that was there
+    note_done(out, VERSION, "loader")
+    return done
+
+
+def rebuild_sound_list(out, tools, jobs):
+    """Rebuild fmod/fmod-index.json from the sounds already converted. With vgmstream in `tools`, banks that some
+    sounds are missing from are converted again first."""
+    import fmod_bank
+    banks = bank_list(out)
+    note_done(out, None, "sounds")
+    log(f"Reading {len(banks)} FMOD banks ...")
+    numbered, missing, again = {}, 0, []
+    for name, bank in banks.items():
+        streams = fmod_bank.stream_names(bank)
+        if streams is None:
+            log(f"  {name}: couldn't read its sound names")
+        files = {}
+        for number, stem in mp3_stems(name, list(enumerate(streams or [], 1))).items():
+            rel = f"fmod/{name}/{stem}.mp3"
+            if (out / rel).is_file():
+                files[number] = rel
+        lost = len(streams or []) - len(files)
+        if tools.get("vgmstream") and (lost or not (out / "fmod" / name).is_dir()):
+            again.append((name, bank, lost))
+        else:
+            missing += lost
+        numbered[name] = files
+    if again:
+        log(f"Converting {len(again)} FMOD banks again: {sum(n for _, _, n in again)} of their sounds have no MP3 ...")
+        prog = Progress("Sounds", sum(b.stat().st_size for _, b, _ in again), len(again), "banks")
+
+        def one(kv):
+            r = extract_bank(kv[0], kv[1], out, tools)
+            prog.add(kv[1].stat().st_size, 1)
+            return r
+        with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
+            for name, n, problem, files in ex.map(one, again):
+                numbered[name] = files or numbered[name]
+                log(f"  {name}: {n} sounds" + (f" ({problem})" if problem else ""))
+    if missing:
+        log(f"  {missing} sounds named in the banks have no MP3 (they'll be matched by name, if at all)")
+    build_index(out, event_sounds(out, banks, numbered, tools.get("ffmpeg"), jobs))
+    note_done(out, VERSION, "sounds")
 
 
 def regenerate_index(args):
     """Rebuild fmod/fmod-index.json from the sounds already converted (quick: nothing is converted)."""
     out, loader = find_patched(args.patched)
     original_loader(out, loader, args.game)  # the wrong game chosen: say so before doing anything
-    import fmod_bank
-    tools = check_tools(default_args(skip_audio=True, skip_video=True, java=args.java))
+    tools = check_tools(default_args(skip_audio=True, skip_video=True, skip_ogg=True, java=args.java))
     log(f"Game: {loader} in {out}")
-    banks = bank_list(out)
     if not (out / "fmod").is_dir():
         die(f"{out} has no fmod folder: its sounds were never converted. Use 'Patch FMOD only' instead.")
-    log(f"Reading {len(banks)} FMOD banks ...")
-    numbered, missing = {}, 0
-    for name, bank in banks.items():
-        streams = fmod_bank.stream_names(bank)
-        if streams is None:
-            log(f"  {name}: couldn't read its sound names")
-            continue
-        files = {}
-        for number, stem in mp3_stems(name, list(enumerate(streams, 1))).items():
-            rel = f"fmod/{name}/{stem}.mp3"
-            if (out / rel).is_file():
-                files[number] = rel
-            else:
-                missing += 1
-        numbered[name] = files
-    if missing:
-        log(f"  {missing} sounds named in the banks have no MP3 (they'll be matched by name, if at all)")
-    events = event_sounds(out, banks, numbered, find_tool("ffmpeg"), args.jobs)
-    build_index(out, events)
+    rebuild_sound_list(out, dict(tools, ffmpeg=find_tool("ffmpeg")), args.jobs)
     log("Patching the loader again (the sound code that reads the index lives in it) ...")
     repatch_loader(out, loader, args, tools)
     log(f"\nDone. {out.name}'s sound list is up to date.")
@@ -1119,7 +1381,7 @@ def redo_audio(args):
     """Convert the FMOD banks again (deleting the old MP3s) and rebuild the index."""
     out, loader = find_patched(args.patched)
     original_loader(out, loader, args.game)  # the wrong game chosen: say so before doing anything
-    tools = check_tools(default_args(skip_video=True, vgmstream=args.vgmstream, java=args.java))
+    tools = check_tools(default_args(skip_video=True, skip_ogg=True, vgmstream=args.vgmstream, java=args.java))
     log(f"Game: {loader} in {out}")
     if (out / "fmod").is_dir():
         log("Deleting the old fmod folder ...")
@@ -1137,7 +1399,7 @@ def redo_video(args):
     src, src_loader = find_game_root(args.game)
     if src_loader.lower() != loader.lower():
         die(f"the original game is {src_loader}, but the patched folder is {loader}: choose the same game")
-    tools = check_tools(default_args(skip_audio=True, skip_loader=True))
+    tools = check_tools(default_args(skip_audio=True, skip_loader=True, skip_ogg=True))
     log(f"Game: {loader}, videos from {src} into {out}")
     convert_videos(src, out, tools, args.jobs)
     gamepad_videos(out)
@@ -1148,7 +1410,7 @@ def redo_video(args):
 def default_args(**kw):
     a = argparse.Namespace(game=None, output=None, ffdec=None, patched=None,
                            vgmstream=None, java=None, jobs=os.cpu_count() or 2,
-                           skip_loader=False, skip_audio=False, skip_video=False,
+                           skip_loader=False, skip_audio=False, skip_video=False, skip_ogg=False,
                            sd=None, replace=False, remove_older=None, install_emulator=True, autostart=True)
     for k, v in kw.items():
         setattr(a, k, v)
@@ -1169,9 +1431,11 @@ def main():
     ap.add_argument("--vgmstream", help="path to vgmstream-cli")
     ap.add_argument("--java", help="path to the java program, e.g. an unzipped JDK's .../Contents/Home/bin/java")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2, help="conversions run at once")
-    ap.add_argument("--skip-loader", action="store_true")
-    ap.add_argument("--skip-audio", action="store_true")
-    ap.add_argument("--skip-video", action="store_true")
+    ap.add_argument("--skip-loader", action="store_true", help="don't patch the loader")
+    ap.add_argument("--skip-ogg", action="store_true",
+                    help="don't convert the loose .ogg sounds (the narrator's lines will be silent)")
+    ap.add_argument("--skip-audio", action="store_true", help="don't convert the FMOD banks")
+    ap.add_argument("--skip-video", action="store_true", help="don't convert the CRIWARE videos")
     ap.add_argument("--sd", help="write straight to this SD card (its top folder, e.g. /Volumes/WIIU) "
                                  "instead of the output folder")
     ap.add_argument("--replace", action="store_true", help="with --sd: replace the game already on the card")
@@ -1179,6 +1443,11 @@ def main():
                     help="with --sd: don't install or update Flashplayer Emu on the card")
     ap.add_argument("--no-autostart", dest="autostart", action="store_false",
                     help="with --sd: don't make Flashplayer Emu start the game straight away")
+    doc = ap.add_argument_group("bring the games already on the SD card, and Flashplayer Emu, up to date")
+    doc.add_argument("--doctor", metavar="SD",
+                     help="check everything on this SD card and fix what's out of date or missing (for a game patched "
+                          "by hand that isn't in this computer's Steam library, give the original game folder as well)")
+    doc.add_argument("--check", action="store_true", help="with --doctor: only say what it would fix")
     redo = ap.add_argument_group("redo one part of a game patched before (PATCHED is its folder, e.g. on the "
                                  "SD card: .../flashplayeremu/swf/TJPPLoader)")
     redo.add_argument("--regenerate-sounds", metavar="PATCHED",
@@ -1193,7 +1462,10 @@ def main():
     redo.add_argument("--list-games", metavar="SD", help="list the games on the SD card")
     args = ap.parse_args()
     try:
-        if args.list_games:
+        if args.doctor:
+            import doctor
+            doctor.run(args)
+        elif args.list_games:
             now = autostart_game(args.list_games)
             for g in card_games(args.list_games):
                 print(g + ("   (starts straight away)" if g == now else ""))

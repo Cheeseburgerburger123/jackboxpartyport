@@ -6,7 +6,11 @@ Turns a Jackbox game install into a folder Flashplayer Emu runs on the Wii U. It
 Party Starter and also takes the Party Packs (`TJPPLoader.swf`), Drawful 2 (`Drawful2.swf`), Quiplash
 (`Quiplash.swf`) and Fibbage (`Fib.swf`); Party Starter and Party Pack 9 have been tested on the Wii U. It does what used
 to be done by hand: patches the game's loader SWF, edits the `jbg.config.jet` files, turns the FMOD sound banks
-into MP3s with `fmod/fmod-index.json`, and converts the CRIWARE `.usm` videos to `.flv`.
+into MP3s with `fmod/fmod-index.json`, converts the loose `.ogg` sounds (the narrator's lines, spoken prompts and
+some music) to MP3, and converts the CRIWARE `.usm` videos to `.flv`.
+
+Already have patched games on your SD card? [Jackbox Doctor](#jackbox-doctor) brings them, and Flashplayer Emu, up
+to date.
 
 The game install is only read; everything is written to a new folder.
 
@@ -136,18 +140,42 @@ the .command file can't be opened, follow the big, stupid workaround at the top 
 - **While it runs:** a bar and a clock under Start show the current step and, once it has gone a little way,
   about how long that step has left. Copying and the videos are the long steps.
 - **Convert sounds (FMOD):** turning it off makes patching much quicker, but most of the game's sound
-  (music, effects, the host) won't play.
+  (music, effects, the host) won't play. The loose `.ogg` sounds aren't part of this: they're always converted.
 - **Convert videos (CRIWARE .usm):** turning it off makes patching much quicker and can make the game run
   better in places, but a lot of it will be black or broken (especially in Quiplash 3), and some parts may
   not load at all.
 
-**Advanced options** (bottom right). The first three redo one part of a game you patched before, choosing its
+### Jackbox Doctor
+
+For games that are already on the SD card: put the card in and press **Jackbox Doctor…** (bottom left). It looks
+at Flashplayer Emu and every game on the card, and lists what's out of date or missing. Nothing is changed until
+you press Fix, and you can untick anything you don't want. It can:
+
+- **update Flashplayer Emu** to the latest one, keeping your autoboot game's name and icon. If the card has a
+  newer test build, that stays;
+- **convert the `.ogg` sounds** that patcher versions before 2026.12.27 left as they were, which is why the
+  narrator could be silent. Each `.ogg` is deleted from the card once its MP3 is there (Flashplayer Emu can't
+  play `.ogg` files);
+- **rebuild the sound list and the loader** if an older patcher made them or you patched the game by hand. If
+  sounds from the FMOD banks are missing, it converts those banks again;
+- **put right** wrong settings in the `jbg.config.jet` files, and Quiplash 3's missing safety quips file.
+
+A game patched by hand needs its original too, because its loader has to be patched again. The Doctor looks for
+it in this computer's Steam library, and lets you choose it if it isn't there. Your own patched loader is kept
+beside the new one (`TJSPLoader.swf.byhand`).
+
+If it stops half-way (the card is full, or gets pulled out), run it again: it carries on with what's left.
+
+### Advanced options
+
+These are at the bottom right. The first three redo one part of a game you patched before, choosing its
 folder (e.g. `swf/TJPPLoader` on the card):
 
 - **Regenerate FMOD banks:** rebuilds the sound list (`fmod/fmod-index.json`) and the loader's sound code
   from the MP3s already there. Takes seconds and writes little, so it's the one to use after a patcher
   update that changes how sounds are matched, or when a game plays another game's narrator or music. For a
   copy you patched by hand, it asks for the original game too, because its loader has to be patched again.
+  Jackbox Doctor does this for every game on the card that needs it.
 - **Patch FMOD only:** converts the sound banks again (the old MP3s are deleted).
 - **Patch CRIWare only:** converts the videos again, from the game chosen in Game folder.
 - **Pick game to autoboot:** lists the games on the SD card; the one you pick starts straight away when
@@ -171,13 +199,16 @@ folder (e.g. `swf/TJPPLoader` on the card):
    as long as each game has its own), then pick it in Flashplayer Emu's menu. Leave out the second path and
    the folder is made next to the patcher, named after the game.
 
+Jackbox Doctor: `--doctor /Volumes/<card>` checks the card and fixes what it finds; add `--check` to only look.
+For a copy patched by hand whose original isn't in your Steam library, put the original game folder at the end.
+
 Redoing one part: `--regenerate-sounds PATCHED`, `--sounds-only PATCHED`, or
 `--videos-only PATCHED "/path/to/the game folder"`, where PATCHED is the patched game's folder. For a copy
 patched by hand, put the original game folder after PATCHED for the first two as well.
 Autoboot: `--list-games /Volumes/<card>`, then `--autoboot /Volumes/<card> TJPPLoader` (or `none`); put the
 original game's path first to take its name and icon from it.
 
-Options: `--skip-video`, `--skip-audio`, `--skip-loader` (to redo one part), `--ffdec /path/to/ffdec.jar`,
+Options: `--skip-video`, `--skip-audio`, `--skip-ogg`, `--skip-loader` (to redo one part), `--ffdec /path/to/ffdec.jar`,
 `--vgmstream /path/to/vgmstream-cli`, `--java /path/to/bin/java`, `--jobs N`, and for the SD card
 `--sd /Volumes/<card>` (with `--replace`, `--no-emulator`, `--no-autostart`).
 
@@ -199,6 +230,8 @@ Yes, the Google Analytics secret is stored in plain text because I couldn't thin
 
 - `jackbox_patcher.py`: the patcher.
 - `jackbox_patcher_gui.py` and `Jackbox Patcher.command`: its window.
+- `doctor.py`: Jackbox Doctor. Which patcher version last did a game's loader and sound list is kept in the
+  game's folder (`_patcher/version.json`).
 - `loader_patch.py` and `audio_fallback.as`: the changes to the loader's `JBGLoader` (getUrl fix) and
   `AudioEvent` (plays the MP3s instead of FMOD). They're made method by method on the decompiled classes,
   so they fit any loader that has those classes, and compiled back in with FFDec. If a loader can't be

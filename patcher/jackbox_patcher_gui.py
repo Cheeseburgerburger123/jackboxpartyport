@@ -7,10 +7,11 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 import analytics
+import doctor
 import jackbox_patcher as jp
 import prereqs
 
@@ -22,11 +23,47 @@ VIDEO_NOTE = ("Turns the CRIWARE .usm animations into .flv. Turning this off mak
 GRAY = {"foreground": "gray"}
 
 
+class ScrolledFrame(ttk.Frame):
+    """A frame that scrolls once what's in it (in `inner`) is taller than `most` pixels."""
+
+    def __init__(self, parent, most=420):
+        super().__init__(parent)
+        self.most = most
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0, yscrollincrement=12)
+        try:
+            self.canvas.configure(background=ttk.Style().lookup("TFrame", "background"))
+        except tk.TclError:
+            pass  # (a theme without one)
+        self.bar = ttk.Scrollbar(self, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = ttk.Frame(self.canvas)
+        self.canvas.create_window(0, 0, anchor="nw", window=self.inner)
+        self.inner.bind("<Configure>", self.fit)
+        win = self.winfo_toplevel()
+        # One step of a wheel is 120 on Windows; a Mac sends many small ones, and Linux presses button 4 or 5.
+        win.bind("<MouseWheel>", lambda e: self.scroll(-e.delta // 40 if abs(e.delta) >= 120 else -e.delta))
+        win.bind("<Button-4>", lambda e: self.scroll(-3))
+        win.bind("<Button-5>", lambda e: self.scroll(3))
+
+    def fit(self, _event):
+        w, h = self.inner.winfo_reqwidth(), self.inner.winfo_reqheight()
+        self.canvas.configure(width=w, height=min(h, self.most), scrollregion=(0, 0, w, h))
+        if h > self.most:
+            self.bar.pack(side="right", fill="y", before=self.canvas)
+
+    def scroll(self, steps):
+        if self.inner.winfo_reqheight() > self.canvas.winfo_height():
+            self.canvas.yview_scroll(steps, "units")
+
+
 class App:
     def __init__(self, root):
         self.root = root
         self.lines = queue.Queue()
         self.worker = None
+        self.bold = font.nametofont("TkDefaultFont").copy()
+        self.bold.configure(weight="bold")
         root.title(f"Jackbox patcher for Flashplayer Emu (version {jp.VERSION})")
         root.minsize(660, 640)
 
@@ -116,6 +153,11 @@ class App:
         r += 1
         self.adv = ttk.Button(f, text="Advanced options…", command=self.advanced)
         self.adv.grid(row=r, column=2, sticky="e", pady=(8, 0))
+        last = ttk.Frame(f)
+        last.grid(row=r, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.doc = ttk.Button(last, text="Jackbox Doctor…", command=self.check_card)
+        self.doc.pack(side="left")
+        ttk.Label(last, text="Checks and updates what's already on the SD card.", **GRAY).pack(side="left", padx=6)
 
         self.find_cards()
         root.after(100, self.drain)
@@ -194,11 +236,13 @@ class App:
                     self.step_text = ""
                     self.status.set("")
                     self.bar["value"] = 0
-                    self.start.configure(state="normal")
-                    self.adv.configure(state="normal")
+                    for b in (self.start, self.adv, self.doc):
+                        b.configure(state="normal")
                     if kind == "error":
                         self.say("ERROR: " + msg)
                         messagebox.showerror("Patcher", msg)
+                    elif kind == "then":
+                        self.root.after_idle(msg)
                     else:
                         messagebox.showinfo("Patcher", msg)
         except queue.Empty:
@@ -252,6 +296,75 @@ class App:
             loader=self.loader_kind(loader), fmod=int(self.sound.get()), criware=int(self.video.get()),
             target="sd_card" if args.sd else "folder",
             install_emulator=int(bool(args.sd and self.emu.get())), autostart=int(bool(args.sd and self.auto.get())))))
+
+    # ---- Jackbox Doctor: bring what's on the card up to date
+
+    def check_card(self):
+        card = self.card.get().strip() or filedialog.askdirectory(title="The Wii U SD card (its top folder)")
+        if card:
+            self.run_job(doctor.look, card, then=self.doctor_window)
+
+    def doctor_window(self, report):
+        """What was found on the card, with a tick for each thing that can be done about it."""
+        win = tk.Toplevel(self.root)
+        win.title("Jackbox Doctor")
+        win.transient(self.root)
+        fixes = [fix for _, fix in report.fixes()]
+        f = ttk.Frame(win, padding=12)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=f"This can be done for {report.sd}. Untick anything you don't want." if fixes else
+                  f"On {report.sd}:" if any(item.waiting for item in report.items) else
+                  f"There's nothing to fix on {report.sd}.").pack(anchor="w")
+        found = ScrolledFrame(f)
+        found.pack(fill="both", expand=True)
+
+        def ticked(fix, box):
+            fix.on = box.instate(["selected"])
+            start.configure(state="normal" if any(x.on for x in fixes) else "disabled")
+
+        def choose(item):
+            game = filedialog.askdirectory(title=f"The original {item.name} (the folder that holds it)", parent=win)
+            if game:
+                try:
+                    item.use_original(game)
+                except jp.PatcherError as e:
+                    messagebox.showerror("Patcher", str(e), parent=win)
+                else:
+                    win.destroy()
+                    self.doctor_window(report)  # again, with that game's fix in it
+
+        for item in report.items:
+            ttk.Label(found.inner, text=item.title(), font=self.bold).pack(anchor="w", pady=(10, 0))
+            for fix in item.fixes:
+                # (No BooleanVar: Python may tidy those up on the worker's thread later, which Tk doesn't allow.)
+                box = ttk.Checkbutton(found.inner, text=fix.text)
+                box.configure(command=lambda x=fix, b=box: ticked(x, b))
+                box.state(["!alternate", "selected" if fix.on else "!selected"])
+                box.pack(anchor="w", padx=(12, 0))
+            if item.waiting:
+                ttk.Label(found.inner, text=doctor.WAITING, wraplength=560).pack(anchor="w", padx=(12, 0))
+                ttk.Button(found.inner, text="Choose the original game…", command=lambda x=item: choose(x)).pack(
+                    anchor="w", padx=(12, 0), pady=(2, 0))
+            if item.note or not (item.fixes or item.waiting):
+                ttk.Label(found.inner, text=item.note or "Nothing to fix.", wraplength=560, **GRAY).pack(
+                    anchor="w", padx=(12, 0))
+        if any(fix.what == "ogg" for fix in fixes):
+            ttk.Label(f, text="Each .ogg file is deleted from the card once its MP3 is there: Flashplayer Emu can't "
+                              "play .ogg files. Your original game isn't touched.", wraplength=560, **GRAY).pack(
+                anchor="w", pady=(12, 0))
+
+        def go():
+            win.destroy()
+            self.run_job(doctor.fix, report, lambda said: said,
+                         stat=("advanced", dict(action="doctor", loader="none")))
+
+        buttons = ttk.Frame(f)
+        buttons.pack(anchor="e", pady=(12, 0))
+        ttk.Button(buttons, text="Close", command=win.destroy).pack(side="left")
+        start = ttk.Button(buttons, text="Fix", command=go)
+        if fixes:
+            start.pack(side="left", padx=(6, 0))
+            start.configure(state="normal" if any(x.on for x in fixes) else "disabled")
 
     # ---- advanced: redo one part of a game patched before
 
@@ -495,9 +608,13 @@ class App:
         """The loader's name for the stats, only if it's a known Jackbox one (never a folder name of yours)."""
         return name if jp.JACKBOX_FOLDER.match(name or "") else "other"
 
-    def run_job(self, fn, args, done_msg, stat=None):
-        self.start.configure(state="disabled")
-        self.adv.configure(state="disabled")
+    def run_job(self, fn, args, done_msg=None, stat=None, then=None):
+        """fn(args) on a thread of its own; then done_msg(what it returned) in a pop-up, or then(what it returned)."""
+        if self.worker is not None and self.worker.is_alive():
+            messagebox.showwarning("Patcher", "It's still busy with something else. Try again when that's done.")
+            return
+        for b in (self.start, self.adv, self.doc):
+            b.configure(state="disabled")
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.configure(state="disabled")
@@ -513,17 +630,17 @@ class App:
                 analytics.event(stat[0] + "_start", **stat[1])
             problem = None
             try:
-                self.lines.put(("done", done_msg(fn(args))))
+                got = fn(args)
+                last = ("then", lambda: then(got)) if then else ("done", done_msg(got))
             except jp.PatcherError as e:
                 problem = str(e)
-                self.lines.put(("error", problem))
             except Exception as e:  # noqa: BLE001
                 problem = f"Something went wrong: {e!r}"
-                self.lines.put(("error", problem))
             if stat:
                 analytics.event(stat[0] + "_finish", **stat[1], seconds=int(time.monotonic() - t0),
                                 result="ok" if problem is None else "error",
                                 problem=None if problem is None else analytics.problem_kind(problem))
+            self.lines.put(last if problem is None else ("error", problem))
 
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()

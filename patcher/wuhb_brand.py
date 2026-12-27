@@ -12,6 +12,7 @@ import gzip
 import re
 import struct
 import subprocess
+import zlib
 from pathlib import Path
 
 HEADER = ">4sIQQQQQQQQQ"  # magic, header size, then (offset, size) of: dir hash, dir table, file hash, file
@@ -254,6 +255,29 @@ def find_wuhb(app_dir):
         return f
     for f in sorted(Path(app_dir).parent.glob("flashplayeremu*.wuhb")):
         return f
+    return None
+
+
+def build(wuhb):
+    """Which build of Flashplayer Emu a .wuhb holds ("6f9eec2 run #87"), read from the program inside, or None. (The
+    version file beside it only says what the patcher put there, not what somebody has put there since.)"""
+    try:
+        _, _, files = read(wuhb)
+        rpx = next(blob for _, name, _, blob in files if name.endswith(".rpx"))
+        table, = struct.unpack_from(">I", rpx, 0x20)
+        size, count = struct.unpack_from(">HH", rpx, 0x2E)
+        for i in range(count):
+            _, kind, flags, _, start, n = struct.unpack_from(">IIIIII", rpx, table + size * i)
+            if kind == 8 or not n or flags & 4:  # nothing stored, or code
+                continue
+            data = rpx[start:start + n]
+            if flags & 0x08000000:  # compressed, after its size
+                data = zlib.decompress(data[4:])
+            m = re.search(rb"[0-9a-f]{7} run #\d+", data)
+            if m:
+                return m.group().decode("ascii")
+    except (OSError, WuhbError, struct.error, zlib.error, StopIteration, UnicodeDecodeError):
+        pass
     return None
 
 

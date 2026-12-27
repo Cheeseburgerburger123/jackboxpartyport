@@ -23,6 +23,8 @@ The **[Jackbox patcher](https://github.com/Cheeseburgerburger123/jackboxpartypor
 
 Note: macOS will tell you this is likely malware. It isn't, and getting rid of that message would involve me paying over £100 a year for a Apple Signing Certificate.
 
+Already have patched games on your SD card? Its **[Jackbox Doctor](https://github.com/Cheeseburgerburger123/jackboxpartyport/tree/jackbox/patcher#jackbox-doctor)** brings them, and Flashplayer Emu, up to date.
+
 The steps below are what it does, if you'd rather do them by hand.
 
 ### 1. Download the right build
@@ -41,6 +43,7 @@ The PC version plays its sound with FMOD and its videos with CRIWARE. Why they l
 - **Audio:**
   - Extract the sounds from the FMOD `.bank` files and convert them to MP3.
   - Make an `fmod-index.json` that maps each sound's name to its MP3 file. It's built from the names of the extracted files; you don't need to play the game to make it.
+  - Convert the loose `.ogg` files to MP3 too, each next to where it was, with the same name. The narrator's lines, spoken prompts and some music aren't in the banks.
 - **Video:** convert the CRIWARE `.usm` videos to `.flv` with H.264 video. Shrink them to 640×360, because full-size video is too slow on the Wii U.
 - **Config files:** edit every `jbg.config.jet`: the main one, plus the one in each game's folder.
   - Set `env` to `air`.
