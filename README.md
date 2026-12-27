@@ -77,7 +77,9 @@ If something goes wrong, the app writes a log to `sd:/wiiu/apps/flashplayeremu/l
 
 There's also a version that boots straight into Jackbox from its own Wii U menu tile, and one that installs like a normal game with its own boot screen and sound. They aren't released, because they use Jackbox's artwork and need your console's own key to install.
 
-NOTE: This project used a lot of Claude code. Could it have been done by hand? Maybe. By me, with my schedule? nope lmao.
+NOTE: This project used a lot of Claude code. Jackbox’s flash implementation is weird especially when it comes to audio and it would have taken a long time to do by hamd.
+
+Feel free to contribute, most of this is done with the very little free time I have, so if you own another Jackbox game that isn’t working properly and you or your Claude has found the solution, please submit a PR! If you are trying to debug textures being black or not loading, a good place to start in is always to consider how much the game actually loads, some games such as Trivia Murder Party 2 load a ridiculous amount of textures which makes then very hard to support without aggressive compression and moving things out of memory.
 
 DISCLAIMER: THIS PROJECT IS NOT AFFILIATED WITH NINTENDO, JACKBOX GAMES, JELLYVISION GAMES, ADOBE, MACROMEDIA, RUFFLE, FMOD, OR CRI MIDDLEWARE. IF ANY SAID PARTIES WISH FOR THIS PROJECT TO BE REMOVED PLEASE CONTACT ME AND I WILL DO SO. THIS PROJECT DOES NOT CONTAIN COPYRIGHT MATERIAL FROM ANY SAID PARTIES.
 
