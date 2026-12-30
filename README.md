@@ -8,9 +8,9 @@ This requires an Aroma modded console (wiiu.hacks.guide). Tiramisu/Haxchi/Mocha/
 
 | Game | Status |
 | --- | --- |
-| Quiplash 3 | Works, with room codes and phones. It can still glitch or crash near the end of a game (in the last round, Thriplash) when the console runs low on memory. A fix is being tested. |
+| Quiplash 3 | Works, with room codes and phones. It can sometimes crash if you play too many rounds because memory management is still poor. It is recommended that after 2 games you go to the pack menu (which clears the memory) and open it again. |
 | Tee K.O. | Works. |
-| Trivia Murder Party 2 | Doesn't work, and probably never will: it loads far more than the Wii U's memory can hold. |
+| Trivia Murder Party 2 | Tested to menu. It pre loads a ridiculous amount in to RAM and the app has to compress it’s memory aggressively which will likely cause very poor performance. Audio will sound weird due to the voice being artificially deepened and having effects applied using FMOD, which this project uses a hacky workaround for. |
 | Fibbage 4 | Tested working up to the menu screen, not tested beyond there. |
 | Drawful 2 | Runs but painfully slowly. |
 
@@ -84,7 +84,7 @@ NOTE: This project used a lot of Claude code. Jackbox’s flash implementation i
 
 Feel free to contribute, most of this is done with the very little free time I have, so if you own another Jackbox game that isn’t working properly and you or your Claude has found the solution, please submit a PR! If you are trying to debug textures being black or not loading, a good place to start in is always to consider how much the game actually loads, some games such as Trivia Murder Party 2 load a ridiculous amount of textures which makes then very hard to support without aggressive compression and moving things out of memory.
 
-LEGAL DISCLAIMER: THIS PROJECT IS NOT AFFILIATED WITH NINTENDO, JACKBOX GAMES, JELLYVISION GAMES, ADOBE, MACROMEDIA, RUFFLE, FMOD, OR CRI MIDDLEWARE. IF ANY SAID PARTIES WISH FOR THIS PROJECT TO BE REMOVED PLEASE CONTACT ME AND I WILL DO SO. THIS PROJECT DOES NOT CONTAIN COPYRIGHT MATERIAL FROM ANY SAID PARTIES. THE JACKBOX PARTY PACK, DRAWFUL, FIBBAGE, TEE-KO QUIPLASH AND TRIVIA MURDER PARTY ARE REGISTERED TRADEMARKS OF JACKBOX GAMES IN THE US AND OTHER COUNTRIES. FLASH IS A REGISTERED TRADEMARK OF ADOBE IN THE US AND OTHER COJNTRIES.
+LEGAL DISCLAIMER: THIS PROJECT IS NOT AFFILIATED WITH NINTENDO, JACKBOX GAMES, JELLYVISION GAMES, ADOBE, MACROMEDIA, RUFFLE, FMOD, OR CRI MIDDLEWARE. IF ANY SAID PARTIES WISH FOR THIS PROJECT TO BE REMOVED PLEASE CONTACT ME AND I WILL DO SO. THIS PROJECT DOES NOT CONTAIN COPYRIGHT MATERIAL FROM ANY SAID PARTIES. THE JACKBOX PARTY PACK, DRAWFUL, FIBBAGE, TEE-KO, QUIPLASH AND TRIVIA MURDER PARTY ARE REGISTERED TRADEMARKS OF JACKBOX GAMES IN THE US AND OTHER COUNTRIES. FLASH IS A REGISTERED TRADEMARK OF ADOBE IN THE US AND OTHER COUNTRIES.
 
 Running it in Ruffle on PC/Mac
 A Mac version of the custom Ruffle patch exists. Will upload here in the future.
